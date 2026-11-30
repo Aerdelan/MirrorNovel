@@ -3,7 +3,7 @@
  *
  * 职责：把"题材/世界观 + 用户粘贴链接"变成一段可注入系统提示的资料块（researchBlock）
  * 及来源列表。设计要点：
- *  - 搜索源可插拔（Tavily / Serper / Brave / none），服务器在海外默认走 Tavily；
+ *  - 搜索源可插拔（Tavily / Serper / Brave / Keenable / none），服务器在海外默认走 Tavily；
  *  - 正文抓取先走全局 fetch（快、轻），JS 渲染页回退 Playwright（项目既有依赖）；
  *  - 结果用模型浓缩为要点（completeOnce），失败/无线路时退回直接用检索摘要；
  *  - 带 TTL 缓存与规模上限；任何异常都降级返回空，绝不阻断生成主流程。
@@ -165,6 +165,17 @@ async function callBrave(query, apiKey, maxResults) {
   return (data.web?.results || []).slice(0, maxResults).map((r) => ({ title: r.title, url: r.url, snippet: r.description }));
 }
 
+async function callKeenable(query, apiKey, maxResults) {
+  const res = await fetch('https://api.keenable.ai/v1/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
+    body: JSON.stringify({ query, max_results: maxResults }),
+  });
+  if (!res.ok) throw new Error(`Keenable ${res.status}`);
+  const data = await res.json();
+  return (data.results || []).slice(0, maxResults).map((r) => ({ title: r.title, url: r.url, snippet: r.snippet || r.description }));
+}
+
 async function searchWeb(query, cfg = getWebSearchConfig(), { maxResults = 5 } = {}) {
   if (!query) return [];
   if (cfg.provider === 'none' || !cfg.apiKey) return [];
@@ -176,6 +187,7 @@ async function searchWeb(query, cfg = getWebSearchConfig(), { maxResults = 5 } =
     if (cfg.provider === 'tavily') results = await callTavily(query, cfg.apiKey, maxResults);
     else if (cfg.provider === 'serper') results = await callSerper(query, cfg.apiKey, maxResults);
     else if (cfg.provider === 'brave') results = await callBrave(query, cfg.apiKey, maxResults);
+    else if (cfg.provider === 'keenable') results = await callKeenable(query, cfg.apiKey, maxResults);
   } catch (e) {
     console.warn(`[WebSearch] searchWeb(${cfg.provider}) 失败:`, e.message);
     return [];
