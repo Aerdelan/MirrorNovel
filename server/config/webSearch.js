@@ -6,7 +6,7 @@
  * 检索（但用户粘贴的链接仍会被抓取，见 webSearchService）。
  */
 
-const PROVIDERS = Object.freeze(['tavily', 'serper', 'brave', 'none']);
+const PROVIDERS = Object.freeze(['tavily', 'serper', 'brave', 'keenable', 'none']);
 
 const DEFAULTS = Object.freeze({
   provider: 'none',
@@ -32,6 +32,7 @@ function keyForProvider(provider, env) {
   if (provider === 'tavily') return env.TAVILY_API_KEY;
   if (provider === 'serper') return env.SERPER_API_KEY;
   if (provider === 'brave') return env.BRAVE_API_KEY;
+  if (provider === 'keenable') return env.KEENABLE_API_KEY;
   return '';
 }
 

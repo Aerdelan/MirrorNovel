@@ -237,7 +237,7 @@ AI 可能生成事实错误、逻辑矛盾、重复情节、近似已有作品�
 
 ### 12. 联网取材、多端体验与管理后台
 
-- **联网取材**：创作时可启用检索或填写资料链接。自动检索可配置 Tavily、Serper、Brave；默认 `WEB_SEARCH_PROVIDER=none` 关闭自动检索，但用户提供的链接仍可触发抓取。资料会被裁剪后注入上下文，不保证真实性或完整性。
+- **联网取材**：创作时可启用检索或填写资料链接。自动检索可配置 Tavily、Serper、Brave、Keenable；默认 `WEB_SEARCH_PROVIDER=none` 关闭自动检索，但用户提供的链接仍可触发抓取。资料会被裁剪后注入上下文，不保证真实性或完整性。
 - **桌面工作台**：采用章节栏、正文区与上下文检查器的三栏布局，支持侧栏收起、布局偏好与窗口尺寸记忆，减少长篇编辑时的页面切换。
 - **语言**：提供中文与英文界面及切换入口；部分新增剧本界面仍有中文固定文案。
 - **管理端**：提供数据概览、用户管理、小说 Token 用量报表、文本模型线路、剧本输出预算与生图线路配置。
@@ -372,8 +372,8 @@ EMAIL_SECURE=true
 | `AI_THINKING_MODE` | `auto` / `enabled` / `disabled`，默认按任务采用策略 |
 | `AI_OUTLINE_MAX_TOKENS` | 大纲单次正文输出预算，默认 `131072`，可配置 `256`–`700000`；服务商硬上限仍然有效，遇到长度截断会自动接续，不限固定轮数，整个大纲预览最多生成 60 分钟。修改服务端环境变量后需重启后端 |
 | `AI_THINKING_BUDGET` / `AI_THINKING_MAX_CHARS` | 思考预算与保护阈值；可用 `AI_THINKING_BUDGET_WRITING` 等按任务覆盖 |
-| `WEB_SEARCH_PROVIDER` | `none` / `tavily` / `serper` / `brave`；配合对应 API Key 启用自动检索 |
-| `TAVILY_API_KEY` / `SERPER_API_KEY` / `BRAVE_API_KEY` | 对应检索服务的凭据，不需要全部配置 |
+| `WEB_SEARCH_PROVIDER` | `none` / `tavily` / `serper` / `brave` / `keenable`；配合对应 API Key 启用自动检索 |
+| `TAVILY_API_KEY` / `SERPER_API_KEY` / `BRAVE_API_KEY` / `KEENABLE_API_KEY` | 对应检索服务的凭据，不需要全部配置 |
 | `EMAIL_RETURN_CODE_ON_FAILURE` | 仅本地排障使用；必须同时设置 `NODE_ENV=development` 与此项为 `true`，发信失败时才返回并记录明文验证码，生产环境不要启用 |
 
 未配置 SMTP 时，普通注册和密码重置邮件不能正常发送，不会默认在生产日志中提供明文验证码。健康检查可查看邮件服务状态。搜索规模、抓取预算等更多示例见 [server/.env.example](server/.env.example)；生图线路与剧本预算在管理端配置。

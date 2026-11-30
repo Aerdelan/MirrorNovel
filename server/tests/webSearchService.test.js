@@ -167,3 +167,51 @@ test('gatherResearch：任何异常都降级返回空块且不抛', async () => 
     assert.deepEqual(res.sources, []);
   } finally { global.fetch = original; }
 });
+
+test('searchWeb：provider=keenable 走 X-API-Key + POST /v1/search，并映射 snippet', async () => {
+  const original = global.fetch;
+  const calls = [];
+  try {
+    global.fetch = async (url, options = {}) => {
+      calls.push({ url, options });
+      return {
+        ok: true,
+        json: async () => ({ results: [
+          { title: '里坊门', url: 'https://k.test/a', snippet: '唐长安城设有108坊', description: '' },
+          { title: '宵禁', url: 'https://k.test/b', description: '只有 description' },
+        ] }),
+      };
+    };
+    const res = await searchWeb('唐代 里坊制', researchCfg({ provider: 'keenable', apiKey: 'keen_test' }), { maxResults: 3 });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.keenable.ai/v1/search');
+    assert.equal(calls[0].options.method, 'POST');
+    assert.equal(calls[0].options.headers['X-API-Key'], 'keen_test');
+    assert.deepEqual(JSON.parse(calls[0].options.body), { query: '唐代 里坊制', max_results: 3 });
+    assert.deepEqual(res, [
+      { title: '里坊门', url: 'https://k.test/a', snippet: '唐长安城设有108坊' },
+      { title: '宵禁', url: 'https://k.test/b', snippet: '只有 description' },
+    ]);
+  } finally { global.fetch = original; }
+});
+
+test('searchWeb：provider=keenable 无密钥不触网，接口报错降级为空', async () => {
+  const original = global.fetch;
+  let touched = 0;
+  try {
+    global.fetch = async () => { touched += 1; return { ok: false, status: 401, json: async () => ({}) }; };
+    assert.deepEqual(await searchWeb('历史', researchCfg({ provider: 'keenable', apiKey: '' })), []);
+    assert.equal(touched, 0);
+    assert.deepEqual(await searchWeb('历史 401', researchCfg({ provider: 'keenable', apiKey: 'bad' })), []);
+    assert.equal(touched, 1);
+  } finally { global.fetch = original; }
+});
+
+test('webSearch 配置：WEB_SEARCH_PROVIDER=keenable 读取 KEENABLE_API_KEY，默认仍为 none', () => {
+  const { getWebSearchConfig, PROVIDERS } = require('../config/webSearch');
+  assert.ok(PROVIDERS.includes('keenable'));
+  const cfg = getWebSearchConfig({ WEB_SEARCH_PROVIDER: 'keenable', KEENABLE_API_KEY: ' keen_x ', TAVILY_API_KEY: 'tvly' });
+  assert.equal(cfg.provider, 'keenable');
+  assert.equal(cfg.apiKey, 'keen_x');
+  assert.equal(getWebSearchConfig({ KEENABLE_API_KEY: 'keen_x' }).provider, 'none');
+});
