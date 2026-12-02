@@ -864,8 +864,65 @@ function humanizeText(text, options = {}) {
   return result
 }
 
+/**
+ * 章内完全重复段落剔除 + 重复率统计。
+ *
+ * 背景:断点续写时模型可能复述草稿前文(措辞略有变化),句级复述抑制
+ * (chapterStreamRecovery)在流式阶段拦截大部分;这里做提交前的兜底——
+ * 归一化后完全相同的段落只保留首次出现,同时统计 24 字 n-gram 重复
+ * 覆盖率写入报告,供质量面板与人工复核使用。
+ * @param {string} text - 章节正文
+ * @param {Object} [report] - 可选的统计收集对象(直接写入字段)
+ * @returns {{ text: string, removed: number, repetitionRatio: number }}
+ */
+function removeDuplicateParagraphs(text, report = {}) {
+  const source = String(text || '')
+  if (source.length < 200) {
+    report.duplicateParasRemoved = 0
+    report.repetitionRatio = 0
+    return { text: source, removed: 0, repetitionRatio: 0 }
+  }
+  const parts = source.split(/(\n+)/)
+  const seen = new Set()
+  let removed = 0
+  const out = []
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]
+    if (/^\n+$/.test(part) || !part.trim()) { out.push(part); continue }
+    const key = part.replace(/\s+/g, '')
+    if (key.length >= 6 && seen.has(key)) {
+      removed++
+      // 吸收紧随被删段落的换行,避免留下连续空行。
+      while (i + 1 < parts.length && /^\n+$/.test(parts[i + 1])) i++
+      continue
+    }
+    if (key.length >= 6) seen.add(key)
+    out.push(part)
+  }
+  const cleaned = out.join('')
+  // 重复覆盖率:全量枚举 24 字窗口(stride=1;采样步长会在跨段落时错位,
+  // 导致近重复完全漏检),出现多于一次的窗口按重复出现次数近似折算字符量。
+  // 只做报告,不据此改写正文。1.3 万字的章节约 1.3 万次 Map 操作,毫秒级。
+  const norm = cleaned.replace(/\s+/g, '')
+  const N = 24
+  const counts = new Map()
+  if (norm.length > N) {
+    for (let i = 0; i + N <= norm.length; i++) {
+      const g = norm.slice(i, i + N)
+      counts.set(g, (counts.get(g) || 0) + 1)
+    }
+  }
+  let repeated = 0
+  counts.forEach((n) => { if (n > 1) repeated += n - 1 })
+  const repetitionRatio = norm.length ? Math.min(1, repeated / norm.length) : 0
+  report.duplicateParasRemoved = removed
+  report.repetitionRatio = Number(repetitionRatio.toFixed(3))
+  return { text: cleaned, removed, repetitionRatio: report.repetitionRatio }
+}
+
 module.exports = {
   processChapter,
+  removeDuplicateParagraphs,
   qualityScore,
   countAIFlavor,
   smartDeAIfy,

@@ -173,7 +173,7 @@ const { ensureSemanticMemory, invalidateSemanticMemory, buildSemanticContext, re
 const { createHookHistorySearch } = require('../services/hookHistory');
 const { saveNovelDoc } = require('../services/novelPersist');
 const { describeGenerationFailure, describeChapterFailure, redactError } = require('../services/generationError');
-const { processChapter } = require('../services/chapterToolchain');
+const { processChapter, removeDuplicateParagraphs } = require('../services/chapterToolchain');
 const { assertDistinctOpening, assertDistinctEnding, repairRepeatedOpening, repairRepeatedEnding, buildEndingHistory } = require('../services/chapterRepetition');
 const { runEditorialPipeline, STAGES } = require('../services/editorialEngine');
 const {
@@ -1205,6 +1205,9 @@ function prepareChapterContent(chapterNumber, rawContent) {
       });
       finalContent = String(result.text || '').trim();
       toolchainReport = result.report || {};
+      // 断点续写复述兜底:完全重复段落只保留首次出现,重复率入报告。
+      const dedupe = removeDuplicateParagraphs(finalContent, toolchainReport);
+      finalContent = dedupe.text;
     } catch (error) {
       console.warn('[Toolchain] 第' + chapterNumber + '章后处理失败:', error.message);
     }

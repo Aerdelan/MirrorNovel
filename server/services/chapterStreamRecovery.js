@@ -18,10 +18,32 @@ function waitForRetry(ms, signal) {
   });
 }
 
-// A resumed stream can replay the end of the existing draft. Buffer only
-// while an exact suffix match is possible, then forward new bytes once.
+// Normalize prose for replay matching: whitespace and quote marks are dropped
+// so a re-narrated passage with re-flowed punctuation still compares equal.
+function normalizeProse(text) {
+  return String(text || '').replace(/[\s“”‘’「」『』"]/g, '');
+}
+
+function splitSentences(buffer) {
+  // lookbehind split 在字符串末尾不产生空串:若最后一项以句末标点结尾,
+  // 它本身就是完整句子,不能当成残句留在缓冲里(否则收尾时会被静默吞掉)。
+  const parts = String(buffer).split(/(?<=[。！？!?…])/);
+  if (!parts.length) return { sentences: [], rest: '' };
+  const last = parts[parts.length - 1];
+  if (last === '') return { sentences: parts.slice(0, -1).filter(Boolean), rest: '' };
+  if (/[。！？!?…]$/.test(last)) return { sentences: parts.filter(Boolean), rest: '' };
+  return { sentences: parts.slice(0, -1).filter(Boolean), rest: last };
+}
+
+// A resumed stream can replay the end of the existing draft. Two layers:
+// 1) exact suffix match consumes a byte-identical replay (preferred, precise);
+// 2) when exact matching fails, a resumed model may still re-narrate prose
+//    already in the draft with slightly different wording. Sentence-level
+//    suppression then drops those replayed sentences for a bounded head of
+//    the continuation instead of appending them as duplicated paragraphs.
 function createChapterContinuationWriter(draft, onChunk) {
-  const tail = String(draft || '').slice(-6000);
+  const source = String(draft || '');
+  const tail = source.slice(-6000);
   const minimum = 32;
   let prefix = '';
   let pending = tail.length >= minimum;
@@ -29,26 +51,100 @@ function createChapterContinuationWriter(draft, onChunk) {
   let overlap = 0;
   let added = '';
 
+  // Replay-suppression state (layer 2)
+  const REPLAY_SCAN_LIMIT = 3000;
+  const REPLAY_SENTENCE_MIN = 10;
+  let suppress = false;
+  let suppressBuf = '';
+  let suppressScanned = 0;
+  let sourceNorm = null;
+  // 断点若切在句子中间(草稿尾不是句末标点),重放残留的第一段是上一句的
+  // 延续——即使它逐字存在于草稿其他位置(相同句式的公共后缀),也必须透传,
+  // 否则会吞掉残句补齐。
+  let suppressSkipFirstSegment = false;
+
+  function ensureSourceNorm() {
+    if (sourceNorm === null) sourceNorm = normalizeProse(source);
+    return sourceNorm;
+  }
+
   function forward(text) {
     if (!text) return;
     onChunk?.(text);
     added += text;
   }
 
+  function flushSuppression(text) {
+    suppress = false;
+    suppressBuf = '';
+    if (text) forward(text);
+  }
+
+  function handleSuppressed(chunk) {
+    suppressBuf += chunk;
+    if (suppressScanned + suppressBuf.length > REPLAY_SCAN_LIMIT) {
+      flushSuppression(suppressBuf);
+      return;
+    }
+    const { sentences, rest } = splitSentences(suppressBuf);
+    if (!sentences.length) return;
+    const source = ensureSourceNorm();
+    let index = 0;
+    if (suppressSkipFirstSegment) {
+      // 残句延续:第一段不判重,直接透传,从第二句开始抑制。
+      suppressSkipFirstSegment = false;
+      index = 1;
+      forward(sentences[0]);
+    }
+    for (let i = index; i < sentences.length; i++) {
+      const norm = normalizeProse(sentences[i]);
+      suppressScanned += sentences[i].length;
+      if (norm.length >= REPLAY_SENTENCE_MIN && source.includes(norm)) continue;
+      // First genuinely new sentence: forward everything not yet dropped
+      // (this sentence, later sentences and the unfinished tail) in one go.
+      const pending = sentences.slice(i).join('') + rest;
+      suppressBuf = '';
+      suppress = false;
+      if (pending) forward(pending);
+      return;
+    }
+    suppressBuf = rest;
+  }
+
   function finish(interrupted = false) {
-    if (!pending) return added;
-    pending = false;
-    // On a second interruption the stream may end in the middle of a replay,
-    // before we have reached the end of the saved draft.
-    const replayOnly = interrupted && prefix.length >= minimum && candidates?.length;
-    forward(prefix.slice(replayOnly ? prefix.length : overlap));
-    prefix = '';
+    if (pending) {
+      pending = false;
+      // On a second interruption the stream may end in the middle of a replay,
+      // before we have reached the end of the saved draft.
+      const replayOnly = interrupted && prefix.length >= minimum && candidates?.length;
+      const rest = prefix.slice(replayOnly ? prefix.length : overlap);
+      prefix = '';
+      if (!interrupted && rest) {
+        // Exact replay never matched: switch to sentence-level suppression
+        // instead of blind forwarding (the real-world duplicate-paragraph bug).
+        suppress = true;
+        // 断点切在句子中间时,重放残留的第一段是上一句的延续,不能判重。
+        suppressSkipFirstSegment = !/[。！？!?…”』」]$/.test(source.trimEnd());
+        handleSuppressed(rest);
+      } else if (rest) {
+        forward(rest);
+      }
+      return added;
+    }
+    if (suppress && interrupted) {
+      // Interrupted mid-suppression: forward whatever has not been judged yet.
+      flushSuppression(suppressBuf);
+    }
     return added;
   }
 
   return {
     write(chunk) {
-      if (!pending) { forward(chunk); return; }
+      if (!pending) {
+        if (suppress) handleSuppressed(chunk);
+        else forward(chunk);
+        return;
+      }
       prefix += chunk;
       if (prefix.length < minimum) return;
       if (!candidates) {
