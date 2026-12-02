@@ -2199,9 +2199,22 @@ function prepareCreativeState(novel, planData = readChapterPlan(novel)) {
   return planData;
 }
 
+// 记忆是派生数据：生成过程中无需每改一次就整文档落盘。把 ensureSemanticMemory
+// 的逐次 persist 折叠为脏标记，每 4 次或收尾时统一写一次；正文已在
+// generateOneChapter 中独立提交，中途崩溃最多丢失可重建的记忆进度。
+const MEMORY_SAVE_EVERY = 4;
+
 async function refreshSemanticMemory({ req, res, novel, signal, throughChapter = Infinity, chapterTokenStats = null, accountChapter = throughChapter }) {
   if (!novel.chapters?.length) return;
   let persistenceError = null;
+  let memoryDirty = false;
+  let writesSinceFlush = 0;
+  const flushMemory = async () => {
+    if (!memoryDirty) return;
+    memoryDirty = false;
+    try { await saveNovelDoc(novel); }
+    catch (error) { persistenceError = error; memoryDirty = true; throw error; }
+  };
   const heartbeat = setInterval(() => {
     if (!res.writableEnded && !res.destroyed) { try { res.write(': memory-heartbeat\n\n'); } catch {} }
   }, 10000);
@@ -2224,8 +2237,11 @@ async function refreshSemanticMemory({ req, res, novel, signal, throughChapter =
       },
       onUsage: result => emitTokenUsage(res, novel, 'reasoning', result, chapterTokenStats),
       persist: async () => {
-        try { await saveNovelDoc(novel); }
-        catch (error) { persistenceError = error; throw error; }
+        memoryDirty = true;
+        if (++writesSinceFlush >= MEMORY_SAVE_EVERY) {
+          writesSinceFlush = 0;
+          await flushMemory();
+        }
       },
       onProgress: message => { try { res.write(`data: ${JSON.stringify({ type: 'status', message })}\n\n`); } catch {} },
     });
@@ -2243,10 +2259,11 @@ async function refreshSemanticMemory({ req, res, novel, signal, throughChapter =
       if (chapter) {
         chapter.qualityReport = { ...(chapter.qualityReport || {}), tokens: summarizeChapterTokens(chapterTokenStats) };
         novel.markModified(`chapters.${novel.chapters.indexOf(chapter)}.qualityReport`);
+        memoryDirty = true;
       }
     }
   }
-  await saveNovelDoc(novel);
+  await flushMemory();
 }
 
 // Memory enrichment is recoverable derived data, not a second commit gate for

@@ -278,8 +278,11 @@ MirrorNovel/
 ├── shared/        # 跨端公共逻辑
 ├── docs/          # 类型体系、迁移记录、测试记录与截图
 ├── website/       # 桌面端官网源码、功能指南、静态构建与 SEO 配置
+├── promo-video/   # 宣传片截图采集与 ffmpeg 合成工程
 ├── .github/       # 质量检查、Windows 与 Android 构建流程
 ├── PROJECT_ARCHITECTURE.md
+├── CLAWKING.md    # AI 助手维护与部署工作记录
+├── keepalive.sh / mongo.json
 └── LICENSE
 ```
 
@@ -372,6 +375,8 @@ EMAIL_SECURE=true
 | `AI_THINKING_MODE` | `auto` / `enabled` / `disabled`，默认按任务采用策略 |
 | `AI_OUTLINE_MAX_TOKENS` | 大纲单次正文输出预算，默认 `131072`，可配置 `256`–`700000`；服务商硬上限仍然有效，遇到长度截断会自动接续，不限固定轮数，整个大纲预览最多生成 60 分钟。修改服务端环境变量后需重启后端 |
 | `AI_THINKING_BUDGET` / `AI_THINKING_MAX_CHARS` | 思考预算与保护阈值；可用 `AI_THINKING_BUDGET_WRITING` 等按任务覆盖 |
+| `EXPERT_LOCAL_GATE` / `EXPERT_LOCAL_GATE_THRESHOLD` | 专家审稿本地门控，默认开启、阈值 `70`；调低阈值可省下更多推理审稿调用，但可能漏掉需要审稿的章节，调高则更严格 |
+| `HOOK_AUDIT_GATE` | 章末伏笔自评门控，默认开启；无待对账伏笔且正文无新悬念时跳过推理调用 |
 | `WEB_SEARCH_PROVIDER` | `none` / `tavily` / `serper` / `brave`；配合对应 API Key 启用自动检索 |
 | `TAVILY_API_KEY` / `SERPER_API_KEY` / `BRAVE_API_KEY` | 对应检索服务的凭据，不需要全部配置 |
 | `EMAIL_RETURN_CODE_ON_FAILURE` | 仅本地排障使用；必须同时设置 `NODE_ENV=development` 与此项为 `true`，发信失败时才返回并记录明文验证码，生产环境不要启用 |
@@ -466,16 +471,22 @@ Android 构建还需要 Java、Android SDK 与 Capacitor 环境，可参考 [APK
 | [小说类型与标签体系](docs/NOVEL_TYPE_SKU.md) | 频道、题材、标签、风格六轴与题材约束 |
 | [创作功能迁移记录](docs/creative-feature-migration-20261014.md) | 参考库、剧本、生图、章节历史与任务机制的实现边界 |
 | [写作风格与修订能力规划书](docs/WRITING_STYLE_ROADMAP.md) | 本次初步实现、后续分阶段任务、兼容要求、验收标准，以及可交给其他 AI 的执行提示 |
+| [两层语义记忆说明](docs/SEMANTIC_MEMORY_2026-10-27.md) | 逐章记忆、累计阶段记忆、缓存失效与恢复策略 |
+| [创作中断与恢复记录](docs/GENERATION_RECOVERY.md) | 任务租约、断点草稿与恢复机制的背景 |
 | [邮箱验证码修复记录](docs/email-code-fix-20261022.md) | 邮箱投递、健康检查与故障恢复 |
-| [RELEASE_NOTES.md](RELEASE_NOTES.md) | 历史用户更新记录，具体版本功能请结合源码与发布说明确认 |
+| [测试与质量回归记录](docs/TEST_REPORT.md) | 测试覆盖与回归验证结果；具体版本功能请结合源码与发布说明确认 |
 
 | API 前缀 | 职责 |
 | --- | --- |
 | `/api/auth` | 注册登录、验证码、密码重置、个人资料与模型配置 |
-| `/api/novel` | 题材、大纲、蓝图、生成续写、书架、章节、编辑、任务状态与历史恢复 |
+| `/api/novel` | 题材、大纲、蓝图、生成续写、书架、章节、历史恢复、润色与编辑任务 |
 | `/api/persona` | 写作人格管理、克隆、AI 生成与参考提炼 |
 | `/api/reference` | 个人参考库、结构分析、蒸馏和受限的管理员网页参考功能 |
 | `/api/screenplay` | 剧本项目、圣经、分集、批量任务、生图资产与导出 |
+| `/api/writing-samples` | 已认可写作样稿库 |
+| `/api/style-revisions` | 不可变写作风格版本与对比 |
+| `/api/writing-feedback` | 人工修改反馈与偏好提炼 |
+| `/api/writing-preferences` | 经作者确认的长期写作偏好 |
 | `/api/admin` | 管理概览、用户、用量、文本模型、剧本与生图配置 |
 | `/api/health` | API 与邮件服务健康状态 |
 
