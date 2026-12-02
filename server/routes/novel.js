@@ -2610,6 +2610,11 @@ router.post('/generate-outline', auth, async (req, res) => {
           stitchOnTruncation: true,
           continueUntilComplete: true,
           onStitch: round => send({ type: 'status', message: `达到单次输出上限，正在接续生成大纲（第 ${round} 轮）...` }),
+          // 接缝落在句中时实时提示；completed 事件还会带 boundaryWarning 供弹窗常驻展示，
+          // 因为前端 onCompleted 会清空普通 status 警告。
+          onStitchBoundary: info => {
+            if (info?.boundaryBroken) send({ type: 'status', message: '输出曾在句子中间截断并由模型接续，接缝附近的语句建议人工检查' });
+          },
           taskType: 'global_outline',
         }
       );
@@ -2635,7 +2640,7 @@ router.post('/generate-outline', auth, async (req, res) => {
           message: `大纲尚未完整生成${deadlineExceeded ? '（达到总生成时间上限）' : '（接续生成未能完成）'}，已接续 ${rounds} 轮。已保留生成内容，请重试或更换大纲线路。` });
         return res.end();
       }
-      send({ type: 'completed', outline, tokenUsage: callUsageStats(result) });
+      send({ type: 'completed', outline, tokenUsage: callUsageStats(result), boundaryWarning: result.stitchBoundaryIncomplete === true });
       res.end();
     } catch (error) {
       if (abortController.signal.aborted && !deadlineExceeded) {

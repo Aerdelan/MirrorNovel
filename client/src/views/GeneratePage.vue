@@ -1252,7 +1252,9 @@ function showOutlineModal(selectedTypeId, charName, worldSetting, wordCount, per
    // 用户未手动编辑时用最终结果整体覆盖（清掉失败重试可能残留的片段）
    if (!outlineUserEdited.value) outlineModalText.value = event.outline || outlineModalText.value
    outlineTokenUsage.value = event.tokenUsage || null
-   outlineWarn.value = ''
+   // 接缝警告必须由 completed 事件携带：onCompleted 会清空生成中累积的 status 警告，
+   // 若只靠 stitch 时的实时提示，用户在完成瞬间又看不到警告了。
+   outlineWarn.value = event.boundaryWarning ? $t('generate.outlineBoundaryWarn') : ''
    outlineStreaming.value = false
    scrollOutlineToBottom()
   },

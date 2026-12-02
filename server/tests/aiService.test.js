@@ -478,6 +478,53 @@ test('outline continuation passes eight rounds, retains the original task and fo
   assert.match(result.content, /节点11/);
 });
 
+test('outline seam continuation asks the model to finish the broken sentence and reports the boundary', async (t) => {
+  const bodies = [];
+  const boundaries = [];
+  t.mock.method(global, 'fetch', async (_url, options) => {
+    bodies.push(JSON.parse(options.body));
+    const content = bodies.length === 1 ? '第一段节点：主角进入宗门，尚未' : '写完的部分。';
+    return providerStream([`data: ${JSON.stringify({ choices: [{ delta: { content },
+      finish_reason: bodies.length === 1 ? 'length' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 20 } })}\n\n`]);
+  });
+  const result = await streamGenerate('策划师', '原始大纲：多个节点，必须写完结局。', null,
+    new AbortController().signal, { baseUrl: 'https://outline-seam.test/v1', model: 'test', disableThinking: true },
+    0, 0.3, 131072, 10000, null,
+    { stitchOnTruncation: true, continueUntilComplete: true, onStitchBoundary: info => boundaries.push(info) });
+  assert.equal(result.stitchedRounds, 1);
+  assert.equal(result.finishReason, 'stop');
+  // 首轮结尾"尚未"没有句末标点：接缝必须判定为断裂并要求模型先补完整半句。
+  assert.equal(result.stitchBoundaryIncomplete, true);
+  assert.equal(boundaries.length, 1);
+  assert.equal(boundaries[0].boundaryBroken, true);
+  const continuation = bodies[1].messages.at(-1).content;
+  assert.match(continuation, /接续边界/);
+  assert.match(continuation, /先把这半句话补写完整/);
+  assert.match(continuation, /主角进入宗门，尚未/);
+  assert.match(continuation, /原始大纲：多个节点，必须写完结局。/);
+  assert.equal(result.content, '第一段节点：主角进入宗门，尚未写完的部分。');
+});
+
+test('outline seam is not reported when the truncated round ends at a sentence boundary', async (t) => {
+  const bodies = [];
+  const boundaries = [];
+  t.mock.method(global, 'fetch', async (_url, options) => {
+    bodies.push(JSON.parse(options.body));
+    const content = bodies.length === 1 ? '节点：新事件。' : '另一段节点。';
+    return providerStream([`data: ${JSON.stringify({ choices: [{ delta: { content },
+      finish_reason: bodies.length === 1 ? 'length' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 20 } })}\n\n`]);
+  });
+  const result = await streamGenerate('策划师', '原始大纲', null,
+    new AbortController().signal, { baseUrl: 'https://outline-clean.test/v1', model: 'test', disableThinking: true },
+    0, 0.3, 131072, 10000, null,
+    { stitchOnTruncation: true, continueUntilComplete: true, onStitchBoundary: info => boundaries.push(info) });
+  assert.equal(result.stitchedRounds, 1);
+  assert.equal(result.finishReason, 'stop');
+  assert.equal(result.stitchBoundaryIncomplete, false);
+  assert.equal(boundaries.length, 0);
+  assert.doesNotMatch(bodies[1].messages.at(-1).content, /接续边界/);
+});
+
 test('outline continuation stops on cancellation and preserves partial content', async (t) => {
   const controller = new AbortController();
   let calls = 0;

@@ -466,6 +466,7 @@ export default {
  placeholderName: 'Protagonist name', placeholderWorld: 'Describe the world setting, background, rules... (optional)', placeholderOutline: 'Optional, AI will auto-generate if left empty',
  modeBook: ' Full Novel', modeChapter: ' Single Chapter',
  expertMode: 'Enable Expert Team Mode', expertModeDesc: 'Adds continuity review and revision after each chapter',
+  outlineBoundaryWarn: 'The outline was continued after a length truncation; sentences near the seam may be broken. Review continuity before confirming',
  researchToggle: 'Web Research', researchToggleDesc: 'Auto-retrieve public references for the genre and fetch the links below at creation, to enrich era background and domain details (pasted links are always fetched, even without a search key)',
  researchLinksLabel: 'Reference links (one per line, optional)', researchLinksPlaceholder: 'Paste web links to reference, one per line, e.g.:\nhttps://example.com/history',
  researchStatus: { start: '🔎 Researching the web…', done: ' Web research done, referencing {n} sources', skipped: 'ℹ️ No web material retrieved, continuing' },

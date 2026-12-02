@@ -1379,6 +1379,11 @@ async function streamGenerate(systemPrompt, userPrompt, onChunk, signal, apiConf
         ? (options.continueUntilComplete === true && signal
           ? Infinity : Math.max(0, Math.min(8, Number(options.maxStitchRounds ?? 1))))
         : 0;
+      // 散文接缝完整性：结尾不是句末/结构终止符说明上一轮在句子中间被截断，
+      // 直接字符串拼接会在接缝处产生断裂语义（大纲预览实测出现过）。
+      // JSON 分支有自己的结构化续写协议，不做句子边界判断。
+      const SENTENCE_END_RE = /[.。?？!！;；…”"'』」)】]$/;
+      let lastBoundaryBroken = false;
       while (finishReason === 'length'
              && fullContent.trim().length > 0
              && !signal?.aborted
@@ -1388,9 +1393,17 @@ async function streamGenerate(systemPrompt, userPrompt, onChunk, signal, apiConf
         const overlapLimit = 300;
         const tail = fullContent.slice(-6000);
         const jsonOutput = options.outputFormat === 'json';
+        const boundaryBroken = !jsonOutput && !SENTENCE_END_RE.test(fullContent.trimEnd());
+        lastBoundaryBroken = boundaryBroken;
+        if (boundaryBroken) {
+          options.onStitchBoundary?.({ round: stitchedRounds, boundaryBroken, boundaryText: fullContent.slice(-60) });
+        }
+        const seamInstruction = boundaryBroken
+          ? `\n\n【接续边界】上一次输出在句子中间被截断，结尾是「…${fullContent.slice(-60)}」。请从这个字之后无缝接续，先把这半句话补写完整（不要重复已有文字），再继续后续内容。`
+          : '';
         const continuationPrompt = jsonOutput
           ? `【原始结构化任务，仍须完整执行】\n${userPrompt}\n\n上一次JSON因输出上限中断。只输出紧接中断位置的剩余字符，补齐尚未完成的字段、数组和根对象；不重新输出整个对象，不加代码围栏或说明，不能把嵌套对象当成完整蓝图。\n【已输出JSON的开头】\n${fullContent.slice(0, 1800)}\n【已输出JSON的末端，严格从此后继续】\n${fullContent.slice(-6000)}`
-          : `【原始任务，仍须完整执行所有要求】\n${userPrompt}\n\n你的上一次输出因为长度限制被截断了。请**只输出尚未写完的剩余部分**，严格从中断处接续，不要重复已经写过的内容，不要重新开头，不要输出任何解释或标记。必须完成原始任务的全部要求，不要因本次是续写而提前总结收尾。\n\n【已输出内容的开头（仅供核对结构，切勿重复）】\n${fullContent.slice(0, 1800)}\n【已输出内容的结尾片段（仅供衔接参考，切勿重复）】\n${tail}`;
+          : `【原始任务，仍须完整执行所有要求】\n${userPrompt}\n\n你的上一次输出因为长度限制被截断了。请**只输出尚未写完的剩余部分**，严格从中断处接续，不要重复已经写过的内容，不要重新开头，不要输出任何解释或标记。必须完成原始任务的全部要求，不要因本次是续写而提前总结收尾。${seamInstruction}\n\n【已输出内容的开头（仅供核对结构，切勿重复）】\n${fullContent.slice(0, 1800)}\n【已输出内容的结尾片段（仅供衔接参考，切勿重复）】\n${tail}`;
         // A repeated brace or quote is often required JSON syntax, not prose
         // overlap. Never drop structural characters at the stitch boundary.
         const continuationOverlap = held => jsonOutput ? 0 : countOverlapSuffix(fullContent, held.slice(0, overlapLimit));
@@ -1479,6 +1492,8 @@ async function streamGenerate(systemPrompt, userPrompt, onChunk, signal, apiConf
         jsonModeRequested,
         malformedStreamFrames,
         stitchedRounds,
+        // 最近一次截断接缝是否落在句子中间；调用方可据此提示人工检查接缝语句。
+        stitchBoundaryIncomplete: stitchedRounds > 0 && lastBoundaryBroken,
         thinkingDowngrades,
         thinkingPolicy: {
           enabled: thinkingPolicy.enabled,
