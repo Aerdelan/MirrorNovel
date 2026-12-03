@@ -28,11 +28,21 @@ function trigrams(text) {
   return new Set(Array.from({ length: text.length - 2 }, (_, index) => text.slice(index, index + 3)));
 }
 
-function detectNearRepeatedEdge(source, chapters, chapterNumber, minStart, opening) {
+function detectNearRepeatedEdge(source, chapters, chapterNumber, minStart, opening, focusChapterNumbers = []) {
   const offset = opening ? 0 : Math.max(minStart, source.length - 650);
   const candidates = edgeSentences(opening ? source.slice(0, 650) : source.slice(offset), opening);
   if (!candidates.length) return null;
-  const recent = chapters.filter(chapter => Number(chapter.chapterNumber) < chapterNumber).slice(-5);
+  // 近似检测窗口 = 最近 5 章 ∪ 素材来源章（focus）。第 100 章回收第 1 章的伏笔时，
+  // 第 1 章自动进入检测集合——窗口跟随素材相关性，而不是固定距离。
+  const focusSet = new Set((focusChapterNumbers || []).map(Number).filter(n => n > 0 && n < chapterNumber));
+  const prior = chapters.filter(chapter => Number(chapter.chapterNumber) < chapterNumber);
+  const recent = prior.slice(-5);
+  if (focusSet.size) {
+    const inWindow = new Set(recent.map(chapter => Number(chapter.chapterNumber)));
+    for (const chapter of prior) {
+      if (focusSet.has(Number(chapter.chapterNumber)) && !inWindow.has(Number(chapter.chapterNumber))) recent.push(chapter);
+    }
+  }
   for (const candidate of candidates) {
     const grams = trigrams(candidate.normalized);
     if (grams.size < 42) continue;
@@ -54,7 +64,7 @@ function detectNearRepeatedEdge(source, chapters, chapterNumber, minStart, openi
   return null;
 }
 
-function detectRepeatedEdge(content, chapters, chapterNumber, minStart, opening) {
+function detectRepeatedEdge(content, chapters, chapterNumber, minStart, opening, focusChapterNumbers = []) {
   const source = String(content || '');
   const offset = opening ? 0 : Math.max(0, source.length - ENDING_CHARS, minStart);
   const current = normalizeWithOffsets(opening ? source.slice(0, 650) : source.slice(offset));
@@ -98,15 +108,26 @@ function detectRepeatedEdge(content, chapters, chapterNumber, minStart, opening)
       }
     }
   }
-  return best || detectNearRepeatedEdge(source, chapters, chapterNumber, minStart, opening);
+  return best || detectNearRepeatedEdge(source, chapters, chapterNumber, minStart, opening, focusChapterNumbers);
 }
 
-function detectRepeatedEnding(content, chapters = [], chapterNumber = Infinity, minStart = 0) {
-  return detectRepeatedEdge(content, chapters, chapterNumber, minStart, false);
+function detectRepeatedEnding(content, chapters = [], chapterNumber = Infinity, minStart = 0, focusChapterNumbers = []) {
+  return detectRepeatedEdge(content, chapters, chapterNumber, minStart, false, focusChapterNumbers);
 }
 
-function detectRepeatedOpening(content, chapters = [], chapterNumber = Infinity) {
-  return detectRepeatedEdge(content, chapters.filter(chapter => Number(chapter.chapterNumber) < chapterNumber).slice(-5), chapterNumber, 0, true);
+function detectRepeatedOpening(content, chapters = [], chapterNumber = Infinity, focusChapterNumbers = []) {
+  // 开头检测的范围与章末一致：最近 5 章 ∪ 素材来源章，不能在进入
+  // detectRepeatedEdge 之前就把窗口外的 focus 章过滤掉。
+  const focusSet = new Set((focusChapterNumbers || []).map(Number).filter(n => n > 0 && n < chapterNumber));
+  const prior = chapters.filter(chapter => Number(chapter.chapterNumber) < chapterNumber);
+  const scoped = prior.slice(-5);
+  if (focusSet.size) {
+    const inWindow = new Set(scoped.map(chapter => Number(chapter.chapterNumber)));
+    for (const chapter of prior) {
+      if (focusSet.has(Number(chapter.chapterNumber)) && !inWindow.has(Number(chapter.chapterNumber))) scoped.push(chapter);
+    }
+  }
+  return detectRepeatedEdge(content, scoped, chapterNumber, 0, true, focusChapterNumbers);
 }
 
 function repetitionError(match, cause, opening = false) {
@@ -117,60 +138,130 @@ function repetitionError(match, cause, opening = false) {
   return error;
 }
 
-function assertDistinctOpening(content, chapters, chapterNumber) {
-  const match = detectRepeatedOpening(content, chapters, chapterNumber);
+function assertDistinctOpening(content, chapters, chapterNumber, focusChapterNumbers = []) {
+  const match = detectRepeatedOpening(content, chapters, chapterNumber, focusChapterNumbers);
   if (match) throw repetitionError(match, null, true);
 }
 
-async function repairRepeatedOpening({ content, chapters, chapterNumber, generate, onStatus, signal }) {
-  const match = detectRepeatedOpening(content, chapters, chapterNumber);
+// 一次带失败反馈的重试上限：第一次输出仍重复/不合格时，把具体失败原因回灌给模型
+// 再试一次；两次都失败才判定修订失败。API 层错误（generate 抛错）不重试——那是
+// 上游线路的重试职责。
+const REPAIR_MAX_ATTEMPTS = 2;
+
+function describeRepairFailure(failure) {
+  if (!failure) return '原因未知';
+  if (failure.reason === 'still_repeated') {
+    return `输出仍与第${failure.chapterNumber ?? '?'}章重复${failure.matchedChars ?? '?'}字`;
+  }
+  if (failure.reason === 'truncated') return '输出被截断';
+  if (failure.reason === 'too_short') return `输出过短（${failure.outputChars ?? 0}字）`;
+  if (failure.reason === 'too_long') return `输出过长（${failure.outputChars ?? 0}字）`;
+  return failure.reason;
+}
+
+function feedbackBlock(failure) {
+  if (!failure) return '';
+  const lines = [
+    `【上次修订未通过】${describeRepairFailure(failure)}。输出会经程序复查：与已发表章节的边界连续55字以上相同，或改写后仍高度相似（仅替换人名、标点、同义词、句序）都会被再次拒绝。`,
+  ];
+  if (failure.reason === 'still_repeated' && failure.excerpt) {
+    lines.push(`【上次输出中被判重复的片段（不得再次出现）】\n${String(failure.excerpt).slice(0, 160)}`);
+  }
+  lines.push('本次必须实质性重写：用新的动作、对话和细节推进，不得沿用上次输出的任何句子。');
+  return lines.join('\n');
+}
+
+function repairStillRepeated(error) {
+  return {
+    reason: 'still_repeated',
+    chapterNumber: error?.repetition?.chapterNumber,
+    matchedChars: error?.repetition?.matchedChars,
+    excerpt: error?.repetition?.excerpt || '',
+  };
+}
+
+async function repairRepeatedOpening({ content, chapters, chapterNumber, generate, onStatus, signal, focusChapterNumbers = [] }) {
+  const match = detectRepeatedOpening(content, chapters, chapterNumber, focusChapterNumbers);
   if (!match) return { content, report: null };
   const boundary = content.slice(match.end).search(/[。！？\n]/);
   const end = /[。！？!?\n]/.test(content[match.end - 1]) ? match.end
     : boundary < 0 ? content.length : match.end + boundary + 1;
   if (end > 1500) throw repetitionError(match, null, true);
-  onStatus?.(`检测到第${chapterNumber}章开头与第${match.chapterNumber}章重复，正在修订衔接...`);
-  const prompt = `只替换本章开头，从前一章结尾发生后的第一个新动作写起。保留本章已经出现的事实和因果，不复演上一章，不输出标题。
+  const suffix = content.slice(end);
+  const diagnostics = { kind: 'opening', sourceChapter: match.chapterNumber, matchedChars: match.matchedChars, attempts: 0, lastFailure: null };
+  let failure = null;
+  for (let attempt = 1; attempt <= REPAIR_MAX_ATTEMPTS; attempt++) {
+    diagnostics.attempts = attempt;
+    onStatus?.(attempt === 1
+      ? `检测到第${chapterNumber}章开头与第${match.chapterNumber}章重复，正在修订衔接...`
+      : `开头修订未通过（${describeRepairFailure(failure)}），正在带反馈重试...`);
+    const prompt = `只替换本章开头，从前一章结尾发生后的第一个新动作写起。保留本章已经出现的事实和因果，不复演上一章，不输出标题。
+${feedbackBlock(failure)}
 【待替换开头】
 ${content.slice(0, end)}
 【本章后文，仅供衔接】
 ${content.slice(end, end + 900)}
 【旧章重复片段，禁止复用】
 ${match.excerpt}`;
-  let result;
-  try {
-    result = await generate(prompt, end);
-  } catch (error) {
-    if (signal?.aborted || error?.name === 'AbortError') throw error;
-    throw repetitionError(match, error, true);
+    let result;
+    try {
+      result = await generate(prompt, end);
+    } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      const err = repetitionError(match, error, true);
+      err.repairDiagnostics = { ...diagnostics, lastFailure: { reason: 'generate_failed', message: String(error?.message || error) } };
+      throw err;
+    }
+    signal?.throwIfAborted();
+    const replacement = String(result?.content || '').trim();
+    if (result?.finishReason === 'length') { failure = { reason: 'truncated', outputChars: replacement.length }; continue; }
+    if (!replacement || replacement.length < 30) { failure = { reason: 'too_short', outputChars: replacement.length }; continue; }
+    if (replacement.length > end * 2 + 100) { failure = { reason: 'too_long', outputChars: replacement.length }; continue; }
+    const revised = replacement + (suffix && !/^\s/.test(suffix) ? '\n\n' : '') + suffix;
+    try {
+      assertDistinctOpening(revised, chapters, chapterNumber, focusChapterNumbers);
+    } catch (error) {
+      failure = repairStillRepeated(error);
+      continue;
+    }
+    return { content: revised, report: { repaired: true, sourceChapter: match.chapterNumber, matchedChars: match.matchedChars, attempts: attempt } };
   }
-  signal?.throwIfAborted();
-  const replacement = String(result?.content || '').trim();
-  if (result?.finishReason === 'length' || replacement.length < 30 || replacement.length > end * 2 + 100) {
-    throw repetitionError(match, null, true);
-  }
-  const suffix = content.slice(end);
-  const revised = replacement + (suffix && !/^\s/.test(suffix) ? '\n\n' : '') + suffix;
-  assertDistinctOpening(revised, chapters, chapterNumber);
-  return { content: revised, report: { repaired: true, sourceChapter: match.chapterNumber, matchedChars: match.matchedChars } };
+  const err = repetitionError(match, null, true);
+  err.repairDiagnostics = { ...diagnostics, lastFailure: failure };
+  throw err;
 }
 
-function assertDistinctEnding(content, chapters, chapterNumber, minStart = 0) {
-  const match = detectRepeatedEnding(content, chapters, chapterNumber, minStart);
+function assertDistinctEnding(content, chapters, chapterNumber, minStart = 0, focusChapterNumbers = []) {
+  const match = detectRepeatedEnding(content, chapters, chapterNumber, minStart, focusChapterNumbers);
   if (match) throw repetitionError(match);
 }
 
-function buildEndingHistory(chapters = [], chapterNumber = Infinity) {
-  const history = chapters.filter(chapter => Number(chapter.chapterNumber) < chapterNumber).slice(-3);
+function buildEndingHistory(chapters = [], chapterNumber = Infinity, focusChapterNumbers = []) {
+  // 防重复提示窗口 = 最近 5 章 ∪ 素材来源章（focus）。detectNearRepeatedEdge 的
+  // 近似检测对 focus 章不受窗口限制，这里必须覆盖同一集合，否则写手看不到第 4-5
+  // 近章以外、但本章素材真正来源的旧章收尾（如第 100 章回收第 1 章伏笔的场景）。
+  const focusSet = new Set((focusChapterNumbers || []).map(Number).filter(n => n > 0 && n < chapterNumber));
+  const prior = chapters.filter(chapter => Number(chapter.chapterNumber) < chapterNumber);
+  const history = prior.slice(-5);
   if (!history.length) return '';
+  const focusBlocks = [];
+  if (focusSet.size) {
+    const inWindow = new Set(history.map(chapter => Number(chapter.chapterNumber)));
+    for (const chapter of prior) {
+      if (!focusSet.has(Number(chapter.chapterNumber)) || inWindow.has(Number(chapter.chapterNumber))) continue;
+      focusBlocks.push(`第${chapter.chapterNumber}章已用收尾（本章回收了它埋设的伏笔，其收尾尤其禁止复用）：\n${String(chapter.content || '').slice(-160)}`);
+      if (focusBlocks.length >= 8) break;
+    }
+  }
+  const blocks = history.map(chapter => `第${chapter.chapterNumber}章已用收尾：\n${String(chapter.content || '').slice(-160)}`).concat(focusBlocks);
   return '\n【章末防重复】以下是已经发表的收尾，仅供核对事实，禁止复制进本章。'
     + '衔接是从其后果继续推进，不是重演这些段落；本章结尾须落在本章新发生的动作、信息或选择上。\n'
-    + history.map(chapter => `第${chapter.chapterNumber}章已用收尾：\n${String(chapter.content || '').slice(-160)}`).join('\n');
+    + blocks.join('\n');
 }
 
-async function repairRepeatedEnding({ content, chapters, chapterNumber, generate, onStatus, minRewriteStart = 0, signal }) {
+async function repairRepeatedEnding({ content, chapters, chapterNumber, generate, onStatus, minRewriteStart = 0, signal, focusChapterNumbers = [] }) {
   const original = String(content || '');
-  const match = detectRepeatedEnding(original, chapters, chapterNumber, minRewriteStart);
+  const match = detectRepeatedEnding(original, chapters, chapterNumber, minRewriteStart, focusChapterNumbers);
   if (!match) return { content: original, report: null };
   // Rewrite from a sentence/paragraph boundary before the copied passage, keeping
   // the chapter's earlier prose byte-for-byte. Appending to a published chapter
@@ -183,32 +274,53 @@ async function repairRepeatedEnding({ content, chapters, chapterNumber, generate
   const prefix = original.slice(0, start);
   const tail = original.slice(start);
   if (tail.length > 3600 || match.start < minRewriteStart) throw repetitionError(match);
-  onStatus?.(`检测到第${chapterNumber}章结尾与第${match.chapterNumber}章重复，正在定点修订...`);
-  const prompt = `本章末尾复制了已经发表的章节。请只修订下方“待修订结尾”，输出替换它的正文。
+  const minChars = Math.max(60, Math.floor(tail.length * 0.55));
+  const maxChars = Math.ceil(tail.length * 1.6) + 100;
+  const diagnostics = { kind: 'ending', sourceChapter: match.chapterNumber, matchedChars: match.matchedChars, attempts: 0, lastFailure: null };
+  let failure = null;
+  for (let attempt = 1; attempt <= REPAIR_MAX_ATTEMPTS; attempt++) {
+    diagnostics.attempts = attempt;
+    onStatus?.(attempt === 1
+      ? `检测到第${chapterNumber}章结尾与第${match.chapterNumber}章重复，正在定点修订...`
+      : `结尾修订未通过（${describeRepairFailure(failure)}），正在带反馈重试...`);
+    const prompt = `本章末尾复制了已经发表的章节。请只修订下方“待修订结尾”，输出替换它的正文。
 保留本章已经成立的人物、事实、线索、视角、声线和因果，不新增无依据的事件或设定。
 依据本章实际进展重新组织结尾，删除旧章的重演和总结套话；不能只替换人名、标点或同义词。
 保留必要信息和自然衔接，篇幅约${tail.length}字，不输出标题、解释或前部正文。
+${feedbackBlock(failure)}
 【本章前部末段（固定正文，只供衔接，禁止输出）】
 ${prefix.slice(-1200) || '（无）'}
 【待修订结尾】
 ${tail}
 【检测到的旧章重复片段（禁止复用）】
 ${match.excerpt.slice(0, 1800)}`;
-  let result;
-  try {
-    result = await generate(prompt, tail.length);
-  } catch (error) {
-    if (signal?.aborted || error?.name === 'AbortError') throw error;
-    throw repetitionError(match, error);
+    let result;
+    try {
+      result = await generate(prompt, tail.length);
+    } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      const err = repetitionError(match, error);
+      err.repairDiagnostics = { ...diagnostics, lastFailure: { reason: 'generate_failed', message: String(error?.message || error) } };
+      throw err;
+    }
+    if (signal?.aborted) { const error = new Error('aborted'); error.name = 'AbortError'; throw error; }
+    // A failed/truncated repair must not erase the ending or replace it with a summary.
+    const replacement = String(result?.content || '').trim();
+    if (result?.finishReason === 'length') { failure = { reason: 'truncated', outputChars: replacement.length }; continue; }
+    if (replacement.length < minChars) { failure = { reason: 'too_short', outputChars: replacement.length, minChars }; continue; }
+    if (replacement.length > maxChars) { failure = { reason: 'too_long', outputChars: replacement.length, maxChars }; continue; }
+    const revised = prefix + replacement;
+    try {
+      assertDistinctEnding(revised, chapters, chapterNumber, minRewriteStart, focusChapterNumbers);
+    } catch (error) {
+      failure = repairStillRepeated(error);
+      continue;
+    }
+    return { content: revised, report: { repaired: true, sourceChapter: match.chapterNumber, matchedChars: match.matchedChars, attempts: attempt } };
   }
-  const replacement = String(result?.content || '').trim();
-  if (signal?.aborted) { const error = new Error('aborted'); error.name = 'AbortError'; throw error; }
-  // A failed/truncated repair must not erase the ending or replace it with a summary.
-  if (replacement.length < Math.max(60, tail.length * 0.55) || replacement.length > tail.length * 1.6 + 100
-      || result?.finishReason === 'length') throw repetitionError(match);
-  const revised = prefix + replacement;
-  assertDistinctEnding(revised, chapters, chapterNumber, minRewriteStart);
-  return { content: revised, report: { repaired: true, sourceChapter: match.chapterNumber, matchedChars: match.matchedChars } };
+  const err = repetitionError(match);
+  err.repairDiagnostics = { ...diagnostics, lastFailure: failure };
+  throw err;
 }
 
 module.exports = { detectRepeatedOpening, assertDistinctOpening, repairRepeatedOpening,

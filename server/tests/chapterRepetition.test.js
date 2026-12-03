@@ -59,8 +59,9 @@ test('clean chapters do not call the model; ending history has a fixed input bud
   assert.equal(result.content, fresh);
   assert.equal(result.report, null);
   const history = buildEndingHistory(Array.from({ length: 200 }, (_, index) => ({ chapterNumber: index + 1, content: ending.repeat(20) })), 200);
-  assert.ok(history.length < 1800);
+  assert.ok(history.length < 2600);
   assert.match(history, /第199章/);
+  assert.match(history, /第195章/);
   assert.doesNotMatch(history, /第200章/);
 });
 
@@ -74,20 +75,54 @@ test('one bounded repair replaces only the tail and preserves the prefix byte-fo
   assert.equal(result.report.sourceChapter, 1);
 });
 
-test('repeated, truncated, empty and failed repairs are rejected without a retry loop', async t => {
-  for (const [label, generate] of [
-    ['repeated', async () => ({ content: ending })],
-    ['truncated', async () => ({ content: fresh, finishReason: 'length' })],
-    ['empty', async () => ({ content: '' })],
-    ['failed', async () => { throw new Error('provider unavailable'); }],
+test('a failed repair gets one feedback-informed retry before giving up; API errors never retry', async t => {
+  for (const [label, expectedCalls, generate] of [
+    ['repeated', 2, async () => ({ content: ending })],
+    ['truncated', 2, async () => ({ content: fresh, finishReason: 'length' })],
+    ['empty', 2, async () => ({ content: '' })],
+    ['failed', 1, async () => { throw new Error('provider unavailable'); }],
   ]) {
     await t.test(label, async () => {
       let calls = 0;
-      await assert.rejects(repairRepeatedEnding({ content: ending, chapters, chapterNumber: 2,
-        generate: async (...args) => { calls++; return generate(...args); } }), { code: 'CHAPTER_ENDING_REPEATED' });
-      assert.equal(calls, 1);
+      const prompts = [];
+      let caught;
+      try {
+        await repairRepeatedEnding({ content: ending, chapters, chapterNumber: 2,
+          generate: async (prompt) => { calls++; prompts.push(prompt); return generate(prompt); } });
+      } catch (error) { caught = error; }
+      assert.equal(caught?.code, 'CHAPTER_ENDING_REPEATED');
+      assert.equal(calls, expectedCalls);
+      if (expectedCalls === 2) {
+        assert.match(prompts[1], /上次修订未通过/);
+        assert.ok(caught.repairDiagnostics, 'failure diagnostics must be attached');
+        assert.equal(caught.repairDiagnostics.attempts, 2);
+        assert.ok(caught.repairDiagnostics.lastFailure);
+      }
     });
   }
+});
+
+test('the feedback retry succeeds when the second attempt produces a distinct ending', async () => {
+  const prefix = '本章独有的前部正文。'.repeat(250) + '保留本行序号甲。\n\n';
+  const calls = [];
+  const result = await repairRepeatedEnding({ content: prefix + ending, chapters, chapterNumber: 2,
+    generate: async prompt => {
+      calls.push(prompt);
+      return calls.length === 1 ? { content: ending } : { content: fresh };
+    } });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /上次修订未通过/);
+  assert.match(calls[1], /仍与第1章重复/);
+  assert.equal(result.content, prefix + fresh);
+  assert.equal(result.report.attempts, 2);
+});
+
+test('a still-repeated retry surfaces the duplicated excerpt in the feedback prompt', async () => {
+  const prompts = [];
+  await assert.rejects(repairRepeatedEnding({ content: ending, chapters, chapterNumber: 2,
+    generate: async prompt => { prompts.push(prompt); return { content: ending }; } }),
+    error => error.repairDiagnostics?.lastFailure?.reason === 'still_repeated');
+  assert.match(prompts[1], /不得再次出现/);
 });
 
 test('repairing a continuation cannot rewrite already published prose', async () => {
@@ -109,4 +144,55 @@ test('a clean addition can extend an old chapter whose published ending already 
     minRewriteStart: original.length, generate() { assert.fail('must not rewrite published prose'); } });
   assert.equal(result.content, original + fresh);
   assert.equal(result.report, null);
+});
+
+// 构造"远端重复"场景：20 章历史，只有第 1 章的收尾是长句收尾，其余章内容
+// 互不相同（每章用独特标记循环填充，避免章节之间相互近似干扰检测）。
+const farEnding = '广播响过第三遍时，沈青仍站在封闭车站的闸机旁，手里捏着一张没有日期的车票，检票员把油灯放上桌面，低头对照那本停在昨晚的登记簿，等她亲口报出一位已经没人记得的乘客。';
+const farParaphrased = farEnding.replace('沈青', '许眠').replace('捏着', '握着').replace('低头', '俯身').replace('一位', '那个');
+function buildFarHistory() {
+  return [{ chapterNumber: 1, content: '首章独有正文。'.repeat(400) + farEnding }]
+    .concat(Array.from({ length: 18 }, (_, index) => ({
+      chapterNumber: index + 2,
+      content: `第${index + 2}章无关剧情推进，人物各自行动。`.repeat(220),
+    })));
+}
+
+test('focus chapters extend the near-repeat detection beyond the fixed window', () => {
+  const farHistory = buildFarHistory();
+  const newChapter = fresh.repeat(60) + farParaphrased;
+  // 默认窗口只看最近 5 章（16-19 章），远端第 1 章的近似复用不命中。
+  assert.equal(detectRepeatedEnding(newChapter, farHistory, 20), null);
+  // 本章回收了第 1 章埋设的伏笔（focus=[1]）后，近似检测覆盖第 1 章。
+  const match = detectRepeatedEnding(newChapter, farHistory, 20, 0, [1]);
+  assert.equal(match?.chapterNumber, 1);
+  assert.equal(match?.approximate, true);
+  assert.throws(() => assertDistinctEnding(newChapter, farHistory, 20, 0, [1]), { code: 'CHAPTER_ENDING_REPEATED' });
+});
+
+test('focus chapters enter the writer-facing ending history without duplicating the window', () => {
+  const farHistory = buildFarHistory();
+  const history = buildEndingHistory(farHistory, 20, [1]);
+  assert.match(history, /第1章已用收尾（本章回收了它埋设的伏笔，其收尾尤其禁止复用）/);
+  assert.match(history, /第19章已用收尾/);
+  // 每章只出现一次：第 16-19 章来自固定窗口，第 1 章来自 focus。
+  assert.equal(history.match(/第1章已用收尾/g)?.length, 1);
+  const inWindowHistory = buildEndingHistory(farHistory, 20, [16, 17, 18, 19]);
+  assert.equal(inWindowHistory.match(/第17章已用收尾/g)?.length, 1);
+  // focus 上限 8 章，输入再多也不会让提示无限膨胀。
+  const capped = buildEndingHistory(farHistory, 20, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.ok(capped.length < 4000);
+});
+
+test('repair detection and recheck follow the focus chapters too', async () => {
+  const farHistory = buildFarHistory();
+  const prefix = '本章独有的前部正文。'.repeat(250) + '保留本行序号甲。\n\n';
+  const calls = [];
+  const result = await repairRepeatedEnding({ content: prefix + farParaphrased, chapters: farHistory, chapterNumber: 20,
+    focusChapterNumbers: [1],
+    generate: async prompt => { calls.push(prompt); return { content: fresh }; } });
+  assert.equal(calls.length, 1);
+  assert.equal(result.report.sourceChapter, 1);
+  assert.match(calls[0], /禁止复用/);
+  assert.equal(result.content, prefix + fresh);
 });

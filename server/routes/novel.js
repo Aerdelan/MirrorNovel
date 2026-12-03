@@ -518,6 +518,34 @@ async function emitGenerationJobEvent(run, type, payload = {}) {
   } catch {}
 }
 
+// job.error 落库载荷：默认只有 message；章节修订失败时附带 repairDiagnostics，
+// 便于从账本侧区分"输出仍重复/长度不合格/调用失败"。
+function buildJobError(error, message) {
+  const payload = { message: String(message || error?.message || 'Generation failed') };
+  if (error?.repairDiagnostics) payload.repairDiagnostics = error.repairDiagnostics;
+  return payload;
+}
+
+// 章末防重复的"素材来源章"集合：本章合同回收的伏笔是在哪些章埋设的。模型复刻
+// 旧章收尾的前提是这些章的内容进入了本章上下文（伏笔证据引文、语义记忆摘要），
+// 所以防重复的提示与近似检测必须跟随这些来源章，而不是固定距离窗口——
+// 第 100 章回收第 1 章伏笔时，第 1 章的收尾同样要进警告与检测集合。
+function collectFocusSourceChapters(novel, contract) {
+  const numbers = new Set();
+  for (const hook of (contract?.mandatoryResolutionHooks || [])) {
+    const n = Number(hook?.setChapter);
+    if (n > 0) numbers.add(n);
+  }
+  const ledger = Array.isArray(novel?.foreshadowingLedger) ? novel.foreshadowingLedger : [];
+  for (const text of (contract?.resolveHooks || [])) {
+    const key = String(text || '').trim();
+    if (!key) continue;
+    const hit = ledger.find(hook => String(hook.content || '').trim() === key && Number(hook.setChapter) > 0);
+    if (hit) numbers.add(Number(hit.setChapter));
+  }
+  return [...numbers].slice(0, 8);
+}
+
 async function clearCommittedJobDraft(run, highestChapter) {
   const draft = String(valueOf(run?.job, 'draft') || '');
   const chapterNumber = Number(valueOf(run?.job, 'chapterNumber') || 0);
@@ -1170,9 +1198,9 @@ ${original}
   return { content: original, review: report };
 }
 
-async function checkGeneratedEnding({ req, res, novel, chapterNumber, content, systemPrompt, signal, chapterTokenStats, minRewriteStart = 0 }) {
+async function checkGeneratedEnding({ req, res, novel, chapterNumber, content, systemPrompt, signal, chapterTokenStats, minRewriteStart = 0, jobRun, focusChapterNumbers = [] }) {
   const options = {
-    content, chapters: novel.chapters || [], chapterNumber, minRewriteStart, signal,
+    content, chapters: novel.chapters || [], chapterNumber, minRewriteStart, signal, focusChapterNumbers,
     onStatus: message => { try { res.write(`data: ${JSON.stringify({ type: 'status', message })}\n\n`); } catch {} },
     generate: async (prompt, wordTarget) => {
       let result;
@@ -1192,9 +1220,18 @@ async function checkGeneratedEnding({ req, res, novel, chapterNumber, content, s
       return result;
     },
   };
-  const opening = minRewriteStart ? { content, report: null } : await repairRepeatedOpening(options);
-  const ending = await repairRepeatedEnding({ ...options, content: opening.content });
-  return { ...ending, openingReport: opening.report };
+  try {
+    const opening = minRewriteStart ? { content, report: null } : await repairRepeatedOpening(options);
+    const ending = await repairRepeatedEnding({ ...options, content: opening.content });
+    return { ...ending, openingReport: opening.report };
+  } catch (error) {
+    // 修订失败的诊断进事件环：draft 只保存修复前的内容，没有这条事件就无法
+    // 区分"输出仍重复""长度不合格"与"调用失败"。
+    if (error?.repairDiagnostics && jobRun) {
+      await emitGenerationJobEvent(jobRun, 'repair_failed', { chapterNumber, ...error.repairDiagnostics });
+    }
+    throw error;
+  }
 }
 
 function prepareChapterContent(chapterNumber, rawContent) {
@@ -2308,7 +2345,7 @@ async function generateChapterDraft({ run, req, res, novel, systemPrompt, prompt
       const writer = createChapterContinuationWriter(draft, onChunk);
       try {
         const result = await streamGenerate(systemPrompt,
-          appendResumeInstruction(prompt + (includeEndingHistory ? buildEndingHistory(novel.chapters, chapterNumber) : ''), draft),
+          appendResumeInstruction(prompt + (includeEndingHistory ? buildEndingHistory(novel.chapters, chapterNumber, collectFocusSourceChapters(novel, contract)) : ''), draft),
           writer.write, run.controller.signal, resolveApiConfig(req.userModelConfig, 'writing'), 2,
           temperature ?? getChapterTemperature(contract), maxTokens ?? getChapterOutputTokenLimit(contract.wordTarget), 900000,
           thinking, { stitchOnTruncation: true, requireTerminal: true, taskType: 'chapter_write' });
@@ -3261,6 +3298,8 @@ ${tmpl.dynamicPrompt}
       const endingCheck = await checkGeneratedEnding({
         req, res, novel, chapterNumber: chNum, content: chapterContent,
         systemPrompt: systemPrompt + styleSelection.block, signal: abortController.signal, chapterTokenStats,
+        jobRun: generationRun,
+        focusChapterNumbers: collectFocusSourceChapters(novel, contract),
       });
       const saveReviewedDraft = async (draft, phase = 'ending_review', draftReview) => {
         const changed = draft !== buffer;
@@ -3494,7 +3533,7 @@ ${buildChapterTail({
     }
     if (generationRun && !generationRun.settled) {
       await settleGenerationRun(generationRun, 'failed', {
-        error: { message: failure.message },
+        error: buildJobError(error, failure.message),
       });
     }
     console.error(`[生成 ${errorId}] 阶段=${generationPhase} 作品=${novel?._id || '未创建'}:`, redactError(error.stack || error.message));
@@ -3723,6 +3762,8 @@ router.post('/continue/:novelId', auth, async (req, res) => {
       const endingCheck = await checkGeneratedEnding({
         req, res, novel, chapterNumber: chNum, content: chapterContent,
         systemPrompt: systemPrompt + styleSelection.block, signal: abortController.signal, chapterTokenStats,
+        jobRun: generationRun,
+        focusChapterNumbers: collectFocusSourceChapters(novel, contract),
       });
       const saveReviewedDraft = async (draft, phase = 'ending_review', draftReview) => {
         const changed = draft !== buffer;
@@ -4164,6 +4205,8 @@ router.post('/continue-import', auth, async (req, res) => {
         const endingCheck = await checkGeneratedEnding({
           req, res, novel, chapterNumber, content: chapterBuffer, systemPrompt,
           signal: abortController.signal, chapterTokenStats,
+          jobRun: generationRun,
+          focusChapterNumbers: collectFocusSourceChapters(novel, contract),
         });
         if (endingCheck.report || endingCheck.openingReport) {
           chapterBuffer = endingCheck.content;
@@ -4171,8 +4214,9 @@ router.post('/continue-import', auth, async (req, res) => {
           try { res.write(`data: ${JSON.stringify({ type: 'expert_revision', chapterNumber, content: chapterBuffer })}\n\n`); } catch {}
         }
         const processed = processChapter(String(chapterBuffer || '').trim()).text;
-        assertDistinctOpening(processed, novel.chapters || [], chapterNumber);
-        assertDistinctEnding(processed, novel.chapters || [], chapterNumber);
+        const focusSources = collectFocusSourceChapters(novel, contract);
+        assertDistinctOpening(processed, novel.chapters || [], chapterNumber, focusSources);
+        assertDistinctEnding(processed, novel.chapters || [], chapterNumber, 0, focusSources);
         if (processed.length < 20) throw new Error('本章生成内容过短，未保存为正式章节');
         if ((novel.chapters || []).some((item) => Number(item.chapterNumber) === chapterNumber)) {
           throw new Error(`第${chapterNumber}章已存在，已阻止重复写入`);
@@ -4254,7 +4298,7 @@ router.post('/continue-import', auth, async (req, res) => {
       const resumable = isAbortError(streamError) || streamError?.resumable === true;
       await settleGenerationRun(generationRun, resumable ? 'paused' : 'failed', {
         phase: isAbortError(streamError) ? 'paused' : (resumable ? 'stream_interrupted' : 'failed'),
-        error: resumable ? null : { message: streamError.message || 'Generation failed' },
+        error: resumable ? null : buildJobError(streamError, streamError.message || 'Generation failed'),
         lastCommittedChapter: getHighestChapterNumber(novel),
       });
       try {
@@ -4837,9 +4881,15 @@ router.post('/:novelId/continue-chapter/:chapterNumber', auth, async (req, res) 
       if (commitPromise) return commitPromise;
       commitPromise = (async () => {
         await checkpoint.flush('commit_ready');
+        // 单章续写没有执行卡合同：按账本"计划在本章回收"的伏笔取来源章。
+        const focusSources = (novel.foreshadowingLedger || [])
+          .filter(hook => Number(hook.targetChapter) === chNum && Number(hook.setChapter) > 0)
+          .map(hook => Number(hook.setChapter)).slice(0, 8);
         const endingCheck = await checkGeneratedEnding({
           req, res, novel, chapterNumber: chNum, content: originalContent + appendBuffer,
           systemPrompt, signal: abortController.signal, chapterTokenStats, minRewriteStart: originalContent.length,
+          jobRun: generationRun,
+          focusChapterNumbers: focusSources,
         });
         if (endingCheck.report) {
           appendBuffer = endingCheck.content.slice(originalContent.length);
@@ -4849,7 +4899,7 @@ router.post('/:novelId/continue-chapter/:chapterNumber', auth, async (req, res) 
         const addition = processChapter(String(appendBuffer || '').trim()).text;
         if (addition.length < 10) throw new Error('续写内容过短，未写入章节');
         const finalContent = processChapter(`${originalContent}${addition}`).text;
-        assertDistinctEnding(finalContent, novel.chapters || [], chNum, processChapter(originalContent).text.length);
+        assertDistinctEnding(finalContent, novel.chapters || [], chNum, processChapter(originalContent).text.length, focusSources);
         let target = novel.chapters.find(c => Number(c.chapterNumber) === chNum);
         if (!target) {
           // mongoose 的 DocumentArray.push 会克隆传入的普通对象：push 之后
@@ -4932,7 +4982,7 @@ router.post('/:novelId/continue-chapter/:chapterNumber', auth, async (req, res) 
       const resumable = isAbortError(streamError) || streamError?.resumable === true;
       await settleGenerationRun(generationRun, resumable ? 'paused' : 'failed', {
         phase: isAbortError(streamError) ? 'paused' : (resumable ? 'stream_interrupted' : 'failed'),
-        error: resumable ? null : { message: streamError.message || 'Generation failed' },
+        error: resumable ? null : buildJobError(streamError, streamError.message || 'Generation failed'),
         lastCommittedChapter: getHighestChapterNumber(novel),
       });
       try {
