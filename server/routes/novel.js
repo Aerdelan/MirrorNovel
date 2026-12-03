@@ -4191,10 +4191,21 @@ router.post('/continue-import', auth, async (req, res) => {
       ? durableChapter
       : requestedChapter;
     let chapterBuffer = resumeDraftFor(generationRun, chapterNumber);
-    const resumedDraftPhase = resumeDraftPhase(generationRun);
+    // 断点草稿超长保护：模型疯写循环会让草稿滚到远超章节篇幅（实测累积到 4.6 万字），
+    // 恢复时从这样的尾巴继续接力永远收不了尾，每次"未收到完整正文"失败又把更长的
+    // 半截章存回断点，形成死循环。超过篇幅上限的草稿直接放弃，从头重写本章。
+    const resumeWordTarget = Number(contract?.wordTarget || 0);
+    const draftCap = resumeWordTarget > 0 ? Math.max(12000, Math.ceil(resumeWordTarget * 2.5)) : 24000;
+    const resumedDraftDiscarded = chapterBuffer.length > draftCap;
+    if (resumedDraftDiscarded) chapterBuffer = '';
+    const resumedDraftPhase = resumedDraftDiscarded ? '' : resumeDraftPhase(generationRun);
     const abortController = generationRun.controller;
     let generationDone = false;
     const checkpoint = createDraftCheckpointer(generationRun, chapterNumber, () => chapterBuffer);
+    if (resumedDraftDiscarded) {
+      await checkpoint.flush('rewriting');
+      try { res.write(`data: ${JSON.stringify({ type: 'status', message: `第${chapterNumber}章断点草稿超出正常篇幅（上限约${draftCap}字），已放弃草稿从头重写本章` })}\n\n`); } catch {}
+    }
     const chapterTokenStats = {};
     let finalSavePromise = null;
 
@@ -4866,10 +4877,18 @@ router.post('/:novelId/continue-chapter/:chapterNumber', auth, async (req, res) 
     await emitGenerationJobEvent(generationRun, 'chapter_start', { chapterNumber: chNum });
 
     let appendBuffer = resumeDraftFor(generationRun, chNum);
-    const resumedDraftPhase = resumeDraftPhase(generationRun);
+    // 与全本生成路径同款的断点草稿超长保护（此路径无执行卡合同，用默认上限）。
+    const appendDraftCap = 24000;
+    const appendDraftDiscarded = appendBuffer.length > appendDraftCap;
+    if (appendDraftDiscarded) appendBuffer = '';
+    const resumedDraftPhase = appendDraftDiscarded ? '' : resumeDraftPhase(generationRun);
     const abortController = generationRun.controller;
     let generationDone = false;
     const checkpoint = createDraftCheckpointer(generationRun, chNum, () => appendBuffer);
+    if (appendDraftDiscarded) {
+      await checkpoint.flush('rewriting');
+      try { res.write(`data: ${JSON.stringify({ type: 'status', message: `第${chNum}章断点草稿超出正常篇幅（上限约${appendDraftCap}字），已放弃草稿从头续写` })}\n\n`); } catch {}
+    }
     const chapterTokenStats = {};
     let commitPromise = null;
 
