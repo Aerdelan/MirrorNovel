@@ -47,6 +47,14 @@ function hookAuditGateEnabled() {
   return String(process.env.HOOK_AUDIT_GATE || '1') !== '0';
 }
 
+// 剧情进度复核开关。默认关闭(2026-12-03):复核失败会暂停生成等待人工确认,
+// 且对同一段草稿确定性失败时形成"继续→立即再暂停"的死循环(实测案例)。
+// 复核缺失的风险(章节未落实阶段剧情)改由章节契约硬约束与伏笔账本兜底;
+// 需要恢复这道闸门时设 CHAPTER_PROGRESS_REVIEW=1。
+function chapterProgressReviewEnabled() {
+  return String(process.env.CHAPTER_PROGRESS_REVIEW || '0') === '1';
+}
+
 function expertGateThreshold() {
   const value = Number(process.env.EXPERT_LOCAL_GATE_THRESHOLD);
   return Number.isFinite(value) && value > 0 ? value : DEFAULT_EXPERT_GATE_THRESHOLD;
@@ -123,6 +131,7 @@ module.exports = {
   shouldAuditChapterHooks,
   expertLocalGateEnabled,
   hookAuditGateEnabled,
+  chapterProgressReviewEnabled,
   expertGateThreshold,
   blockingNotes,
   EXPERT_GATE_MIN_CHARS,

@@ -164,7 +164,7 @@ const {
   compileChapterExecutionPackage,
 } = require('../services/novelContext');
 const { recordTokenUsage, usageSnapshot, callUsageStats } = require('../services/tokenUsage');
-const { localExpertGate, shouldAuditChapterHooks } = require('../services/generationGates');
+const { localExpertGate, shouldAuditChapterHooks, chapterProgressReviewEnabled } = require('../services/generationGates');
 const { reviewChapterProgress } = require('../services/chapterProgress');
 const { readOutlineForeshadowing } = require('../services/outlineForeshadowing');
 const { findRepeatedEndingScene, findEndingContinuityConflict } = require('../services/endingGuard');
@@ -1005,7 +1005,14 @@ function applyChapterRevision(novel, chapterNumber, content, { source = 'manual'
   const chapter = (novel.chapters || []).find((item) => Number(item.chapterNumber) === Number(chapterNumber));
   if (!chapter) throw new Error(`第 ${chapterNumber} 章不存在`);
 
-  const finalContent = String(content || '').trim();
+  // 手动/模型修订统一做一次章内去重:断点续写复述可能留下完全重复段
+  // (历史章节实测 49% 重复),编辑保存时自动清理,重复率写入修订记录。
+  // 仅对手动编辑生效——模型修订链路(补修/结局修复)已有各自的去重与
+  // 长度保护,这里再删会触发"修订结果过短"拦截,反而制造新的暂停。
+  const dedupe = source === 'manual'
+    ? removeDuplicateParagraphs(String(content || ''), {})
+    : { text: String(content || ''), removed: 0 };
+  const finalContent = dedupe.text.trim();
   if (finalContent.length < 10) throw new Error('修订内容过短，未覆盖原文');
   const originalContent = String(chapter.content || '');
   const isModelRevision = source !== 'manual';
@@ -2093,6 +2100,9 @@ function chapterProgressRepairRange(content, anchors = []) {
 async function verifyGeneratedChapter(options) {
   const closure = await verifyBookEnding(options);
   const { req, res, novel, chapterNumber, contract, signal, chapterTokenStats, systemPrompt, saveReviewedDraft } = options;
+  // 剧情进度复核默认关闭(CHAPTER_PROGRESS_REVIEW=1 可开):复核失败会暂停
+  // 生成,且对同一段恢复草稿确定性失败时形成"继续→立即再暂停"的死循环。
+  if (!chapterProgressReviewEnabled()) return closure;
   const checkpoint = contract.progressCheckpoint;
   if (!checkpoint) return closure;
 

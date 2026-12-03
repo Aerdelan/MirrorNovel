@@ -377,6 +377,7 @@ EMAIL_SECURE=true
 | `AI_THINKING_BUDGET` / `AI_THINKING_MAX_CHARS` | 思考预算与保护阈值；可用 `AI_THINKING_BUDGET_WRITING` 等按任务覆盖 |
 | `EXPERT_LOCAL_GATE` / `EXPERT_LOCAL_GATE_THRESHOLD` | 专家审稿本地门控，默认开启、阈值 `70`；调低阈值可省下更多推理审稿调用，但可能漏掉需要审稿的章节，调高则更严格 |
 | `HOOK_AUDIT_GATE` | 章末伏笔自评门控，默认开启；无待对账伏笔且正文无新悬念时跳过推理调用 |
+| `CHAPTER_PROGRESS_REVIEW` | 剧情进度复核，默认 `0` 关闭；开启(`1`)后每章对照计划阶段目标复核剧情推进，未达标会自动补修并可能暂停生成等待确认 |
 | `WEB_SEARCH_PROVIDER` | `none` / `tavily` / `serper` / `brave`；配合对应 API Key 启用自动检索 |
 | `TAVILY_API_KEY` / `SERPER_API_KEY` / `BRAVE_API_KEY` | 对应检索服务的凭据，不需要全部配置 |
 | `EMAIL_RETURN_CODE_ON_FAILURE` | 仅本地排障使用；必须同时设置 `NODE_ENV=development` 与此项为 `true`，发信失败时才返回并记录明文验证码，生产环境不要启用 |

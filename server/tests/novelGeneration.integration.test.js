@@ -257,6 +257,7 @@ mockModule('services/webSearchService.js', {
 });
 mockModule('services/chapterToolchain.js', {
   processChapter: (text, options) => ({ text: state.postProcessChapter ? state.postProcessChapter(text, options) : text, report: { isolated: true } }),
+  removeDuplicateParagraphs: text => ({ text: String(text || ''), removed: 0, repetitionRatio: 0 }),
 });
 mockModule('services/editorialEngine.js', {
   runEditorialPipeline: async () => ({ content: '' }),
@@ -1300,7 +1301,10 @@ test('固定章数从创建到完结：补齐遗漏计划卡，拒绝越界卡�
   assert.deepEqual(novel.chapters.at(-1).qualityReport.endingVerification, { conclusionEvidence, settledStateEvidence });
 });
 
-test('固定章数从第一篇章核验实际进度，拒绝整章替换，单章续写在原段后补写', async () => {
+test('固定章数从第一篇章核验实际进度，拒绝整章替换，单章续写在原段后补写', async t => {
+  // 进度复核默认已关闭,该测试验证的是显式开启后的闸门行为。
+  process.env.CHAPTER_PROGRESS_REVIEW = '1';
+  t.after(() => { delete process.env.CHAPTER_PROGRESS_REVIEW; });
   const firstProof = '周宁从柜员手里接过签有日期的交接记录。';
   const phaseProof = '法官签发保全裁定，禁止销毁这份原始记录。';
   const first = `${firstProof}\n\n${makeChapter('周宁辨认柜员手写签名', '锁着的档案柜')}`;
@@ -1371,6 +1375,38 @@ test('固定章数从第一篇章核验实际进度，拒绝整章替换，单�
   assert.equal(hook.targetChapter, 4);
   assert.notEqual(hook.status, 'resolved');
   assert.equal(state.aiCalls.filter(call => call.kind === 'chapter').length, 2);
+});
+
+test('进度复核默认关闭：阶段中间章不发起复核与补修，不因复核暂停', async () => {
+  const first = `周宁从柜员手里接过签有日期的交接记录。\n\n${makeChapter('周宁辨认柜员手写签名', '锁着的档案柜')}`;
+  const second = makeChapter('周宁带着记录来到法院', '等候区的长凳');
+  state.chapterQueue = [first, second];
+  state.planContent = makePlan([
+    { chapterNumber: 1, wordTarget: 600, coreEvent: '周宁取回有日期的交接记录', raw: '模型分批细化计划' },
+    { chapterNumber: 2, wordTarget: 600, coreEvent: '法院裁定保全原始记录' },
+    { chapterNumber: 3, wordTarget: 600, coreEvent: '周宁查找记录签署人' },
+    { chapterNumber: 4, wordTarget: 600, coreEvent: '周宁当庭呈交证据' },
+  ]);
+  let reviewCalls = 0;
+  state.aiHandler = call => {
+    if (call.options?.taskType === 'chapter_progress_review' || call.options?.taskType === 'chapter_progress_repair') {
+      reviewCalls++;
+      throw new Error('进度复核在默认关闭时不应被发起');
+    }
+    return defaultAiHandler(call);
+  };
+  const started = await postSse('/generate', {
+    novelTypeId: 'xianxia', mode: 'book', targetChapterCount: 4, targetWordCount: 4000, enableResearch: false,
+    outline: '周宁取得记录，申请保全证据，再追查记录的共同签署人，最后上庭翻案。',
+    storyBlueprint: { blueprintLevel: 2, mainArc: '周宁以交接记录证明清白', phases: [
+      { title: '保全证据', startChapter: 1, endChapter: 2, exitCondition: '周宁凭交接记录取得法官签发的保全裁定' },
+      { title: '翻案', startChapter: 3, endChapter: 4, exitCondition: '法院据此推翻原来的判决' },
+    ] },
+  });
+  const novel = getCreatedNovel(started.events);
+  assert.equal(reviewCalls, 0, '复核请求不应被发起');
+  assert.equal(novel.chapters.map(c => c.chapterNumber).join(','), '1,2');
+  assert.equal(novel.chapters[0].qualityReport.progressVerification, undefined);
 });
 
 test('第100章验收：分批回收、保留未通过的终章修订，恢复后不重写也不生成第101章', async () => {
