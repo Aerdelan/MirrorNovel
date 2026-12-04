@@ -1,7 +1,11 @@
 // Local, model-independent check. Compare endings separately: a copied 200-character
 // ending in a 5,000-character chapter is almost invisible to whole-chapter scores.
 const ENDING_CHARS = 1800;
-const MIN_MATCH = 55;
+// 精确匹配阈值。历史真复读案例（第9章128字、第20章544字、workplace 350+字）全部
+// ≥128 字；55-80 字区间实测只有"收尾意象句复用"（如固定的水/灰沙氛围句组合）——
+// 这类句子是本书的节奏性收尾手法而非剧情复读，模型重写结尾时也会自然再用，
+// 修复根本躲不开，形成"修复永远失败"的死循环。阈值定 80：真复读全拦，意象句放行。
+const MIN_MATCH = 80;
 const ANCHOR = 24;
 
 function normalizeWithOffsets(value) {
@@ -69,8 +73,11 @@ function detectRepeatedEdge(content, chapters, chapterNumber, minStart, opening,
   const offset = opening ? 0 : Math.max(0, source.length - ENDING_CHARS, minStart);
   const current = normalizeWithOffsets(opening ? source.slice(0, 650) : source.slice(offset));
   const minimum = MIN_MATCH;
-  if (current.text.length < minimum) return null;
   let best = null;
+  // 边界归一化文本不足阈值时只跳过精确扫描，不阻断近似 fallback：近似路径按
+  // 单句（≥64 字）过滤，粒度更细。opening 的窗口只有 650 字，开头多带几个短句
+  // 就可能把总长度压到阈值之下——直接 return null 会让近似检测失去机会。
+  if (current.text.length >= minimum) {
   for (const chapter of chapters) {
     // Never compare a revision with itself or with chapters that follow it.
     if (Number(chapter.chapterNumber) >= chapterNumber) continue;
@@ -108,9 +115,9 @@ function detectRepeatedEdge(content, chapters, chapterNumber, minStart, opening,
       }
     }
   }
+  }
   return best || detectNearRepeatedEdge(source, chapters, chapterNumber, minStart, opening, focusChapterNumbers);
 }
-
 function detectRepeatedEnding(content, chapters = [], chapterNumber = Infinity, minStart = 0, focusChapterNumbers = []) {
   return detectRepeatedEdge(content, chapters, chapterNumber, minStart, false, focusChapterNumbers);
 }
@@ -162,7 +169,7 @@ function describeRepairFailure(failure) {
 function feedbackBlock(failure) {
   if (!failure) return '';
   const lines = [
-    `【上次修订未通过】${describeRepairFailure(failure)}。输出会经程序复查：与已发表章节的边界连续55字以上相同，或改写后仍高度相似（仅替换人名、标点、同义词、句序）都会被再次拒绝。`,
+    `【上次修订未通过】${describeRepairFailure(failure)}。输出会经程序复查：与已发表章节的边界连续80字以上相同，或改写后仍高度相似（仅替换人名、标点、同义词、句序）都会被再次拒绝。`,
   ];
   if (failure.reason === 'still_repeated' && failure.excerpt) {
     lines.push(`【上次输出中被判重复的片段（不得再次出现）】\n${String(failure.excerpt).slice(0, 160)}`);
