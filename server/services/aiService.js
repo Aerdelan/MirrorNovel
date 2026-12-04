@@ -959,6 +959,7 @@ async function streamGenerate(systemPrompt, userPrompt, onChunk, signal, apiConf
     // 已知上限（历史 400 探明）直接用于预算分配，省掉一次失败的往返。
     providerCapTokens: providerTokenCapCache.get(providerCapKey(config)) || null,
     forceDisabled: config.disableThinking === true,
+    hint: options.thinkingHint,
   });
   // 思考字段候选：被服务商拒绝时逐级降级（最后一档不带思考字段）。
   // 线路明确要求"必须开启思考"时，候选顺序改为显式开启字段优先。

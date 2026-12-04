@@ -69,12 +69,19 @@ function positiveNumber(value) {
  * @param {string} params.baseUrl - 线路地址（用于家族探测）
  * @param {number} params.contentLimitTokens - 调用方期望的正文输出预算
  * @param {number} [params.providerCapTokens] - 已知的线路上限（服务商报错中解析得到）
+ * @param {string} [params.hint] - 'low'：调用方已知该任务在低思考下质量合格
+ *   （历史实测：滚动计划细化低思考重试的章节重复率≈0），首次请求就直接收紧，
+ *   避免每次调用都"放开大预算 → 思考失控 → 掐断 → 收紧重试"地白烧一轮。
  * @returns {{role:string, family:string, enabled:boolean, effort:string, thinkingBudget:number,
  *            contentBudget:number, maxTokens:number, maxReasoningChars:number}}
  */
-function resolveThinkingPolicy({ role = 'writing', baseUrl = '', contentLimitTokens = 16384, providerCapTokens = null, forceDisabled = false } = {}) {
+function resolveThinkingPolicy({ role = 'writing', baseUrl = '', contentLimitTokens = 16384, providerCapTokens = null, forceDisabled = false, hint = '' } = {}) {
   const family = detectProviderFamily(baseUrl);
-  const defaults = roleDefaults(role);
+  let defaults = roleDefaults(role);
+  const lowHint = String(hint || '').toLowerCase() === 'low';
+  if (lowHint) {
+    defaults = { ...defaults, budgetTokens: Math.min(defaults.budgetTokens, 2048), effort: 'low' };
+  }
 
   // 兼容旧开关：AI_THINKING_DISABLED=true 等价于全局关闭思考。
   const legacyDisabled = String(readEnv('AI_THINKING_DISABLED') || '').toLowerCase() === 'true';

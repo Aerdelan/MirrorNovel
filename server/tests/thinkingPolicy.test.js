@@ -42,6 +42,22 @@ test('按地址识别线路家族，决定"思考"字段的表达方式', () => 
   assert.equal(detectProviderFamily(''), 'unknown');
 });
 
+test("hint='low' 前置收紧思考预算：计划细化不再先白烧一轮失控思考", () => {
+  withEnv({ AI_THINKING_MODE: undefined, AI_THINKING_BUDGET: undefined, AI_THINKING_BUDGET_REASONING: undefined }, () => {
+    const normal = resolveThinkingPolicy({ role: 'reasoning', baseUrl: GLM, contentLimitTokens: 8192 });
+    assert.equal(normal.thinkingBudget, 8192, 'reasoning 默认给大思考预算');
+    const low = resolveThinkingPolicy({ role: 'reasoning', baseUrl: GLM, contentLimitTokens: 8192, hint: 'low' });
+    assert.equal(low.thinkingBudget, 2048, 'low 提示把预算压到 2048');
+    assert.equal(low.effort, 'low');
+    assert.equal(low.contentBudget, 8192, '正文预算不受影响');
+    assert.equal(low.maxReasoningChars, Math.round(2048 * 1.6), '看门狗阈值同步收紧');
+    // 显式 env 覆盖仍然优先于 hint。
+    const overridden = withEnv({ AI_THINKING_BUDGET_REASONING: '4096' }, () =>
+      resolveThinkingPolicy({ role: 'reasoning', baseUrl: GLM, contentLimitTokens: 8192, hint: 'low' }));
+    assert.equal(overridden.thinkingBudget, 4096);
+  });
+});
+
 test('预算分离：思考预算叠加在正文预算之上，正文不会被思考挤占', () => {
   const policy = withEnv({ AI_THINKING_MODE: undefined, AI_THINKING_BUDGET: '2000' }, () =>
     resolveThinkingPolicy({ role: 'writing', baseUrl: GLM, contentLimitTokens: 8000 }));

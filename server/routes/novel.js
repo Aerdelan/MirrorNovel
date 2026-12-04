@@ -2407,7 +2407,7 @@ async function prepareDetailedChapterPlan({ req, res, novel, planData, ch, total
       requestPlan: (prompt) => streamGenerate(
         '你是一位专业的小说章节规划师。你只负责细化已确认蓝图下的后续章节，不改变原有故事方向。',
         prompt, null, signal, resolveApiConfig(req.userModelConfig, 'reasoning'),
-        1, 0.65, 8192, 180000, null, { taskType: 'rolling_plan', jsonMode: true }
+        1, 0.65, 8192, 180000, null, { taskType: 'rolling_plan', jsonMode: true, thinkingHint: 'low' }
       ),
       onUsage: (result) => emitTokenUsage(res, novel, 'reasoning', result),
     });
