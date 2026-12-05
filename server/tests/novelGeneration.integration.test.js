@@ -2196,7 +2196,8 @@ test('书架整本续写：修订仍重复时暂停，保留草稿、不写入�
   assert.deepEqual(novel.chapters.map(chapter => chapter.content), [first]);
   assert.equal([...state.jobs.values()][0].draft, draft);
   assert.equal(state.aiCalls.filter(call => call.kind === 'chapter').length, 1);
-  assert.equal(state.aiCalls.filter(call => call.options?.taskType === 'targeted_repair').length, 1);
+  // 修复有"带失败反馈的重试"：第一次输出仍重复 → 回灌原因再试一次 → 仍失败才终止。
+  assert.equal(state.aiCalls.filter(call => call.options?.taskType === 'targeted_repair').length, 2);
 });
 
 test('新建整本生成：提交前同样修订重复结尾', async () => {

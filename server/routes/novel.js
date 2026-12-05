@@ -4194,7 +4194,8 @@ router.post('/continue-import', auth, async (req, res) => {
     // 断点草稿超长保护：模型疯写循环会让草稿滚到远超章节篇幅（实测累积到 4.6 万字），
     // 恢复时从这样的尾巴继续接力永远收不了尾，每次"未收到完整正文"失败又把更长的
     // 半截章存回断点，形成死循环。超过篇幅上限的草稿直接放弃，从头重写本章。
-    const resumeWordTarget = Number(contract?.wordTarget || 0);
+    // 导入续写 handler 没有执行卡合同，草稿上限用作品默认章字数兜底。
+    const resumeWordTarget = Number(novel.chapterWordTarget || 0);
     const draftCap = resumeWordTarget > 0 ? Math.max(12000, Math.ceil(resumeWordTarget * 2.5)) : 24000;
     const resumedDraftDiscarded = chapterBuffer.length > draftCap;
     if (resumedDraftDiscarded) chapterBuffer = '';
@@ -4213,11 +4214,15 @@ router.post('/continue-import', auth, async (req, res) => {
       if (finalSavePromise) return finalSavePromise;
       finalSavePromise = (async () => {
         await checkpoint.flush('commit_ready');
+        // 导入续写 handler 没有执行卡合同：按账本"计划在本章回收"的伏笔取来源章。
+        const focusSources = (novel.foreshadowingLedger || [])
+          .filter(hook => Number(hook.targetChapter) === chapterNumber && Number(hook.setChapter) > 0)
+          .map(hook => Number(hook.setChapter)).slice(0, 8);
         const endingCheck = await checkGeneratedEnding({
           req, res, novel, chapterNumber, content: chapterBuffer, systemPrompt,
           signal: abortController.signal, chapterTokenStats,
           jobRun: generationRun,
-          focusChapterNumbers: collectFocusSourceChapters(novel, contract),
+          focusChapterNumbers: focusSources,
         });
         if (endingCheck.report || endingCheck.openingReport) {
           chapterBuffer = endingCheck.content;
@@ -4225,7 +4230,6 @@ router.post('/continue-import', auth, async (req, res) => {
           try { res.write(`data: ${JSON.stringify({ type: 'expert_revision', chapterNumber, content: chapterBuffer })}\n\n`); } catch {}
         }
         const processed = processChapter(String(chapterBuffer || '').trim()).text;
-        const focusSources = collectFocusSourceChapters(novel, contract);
         assertDistinctOpening(processed, novel.chapters || [], chapterNumber, focusSources);
         assertDistinctEnding(processed, novel.chapters || [], chapterNumber, 0, focusSources);
         if (processed.length < 20) throw new Error('本章生成内容过短，未保存为正式章节');
