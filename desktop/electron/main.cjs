@@ -20,8 +20,8 @@ const DIST_DIR = path.join(__dirname, '..', 'dist')
 const DEV_SERVER = process.env.MN_DEV_SERVER || ''
 // 默认后端：项目当前正式环境使用 IP 部署；域名属于另一套产品。
 // 可用 MN_API_TARGET 环境变量改成自建服务器地址。
-const API_TARGET = process.env.MN_API_TARGET || 'http://43.159.149.223:5173'
-const ADMIN_URL = process.env.MN_ADMIN_URL || 'http://43.159.149.223:5173/admin'
+const API_TARGET = process.env.MN_API_TARGET || 'https://mn.blockstory.top'
+const ADMIN_URL = process.env.MN_ADMIN_URL || 'https://mnadmin.blockstory.top'
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
