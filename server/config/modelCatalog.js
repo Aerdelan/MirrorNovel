@@ -1,4 +1,5 @@
 const { open, hintOf } = require('../services/secretBox');
+const { toPublicImageConfig } = require('./imageGeneration');
 
 const MODEL_ROUTE_DEFINITIONS = Object.freeze([
   { id: 'normal_1', alias: '普通线路模型一', envPrefix: 'MODEL_NORMAL_1' },
@@ -43,20 +44,19 @@ function parseOverrides(env) {
 
 function createModelCatalog(env = process.env) {
   const overrides = runtimeOverrides || parseOverrides(env);
-  const fallback = {
-    baseUrl: env.AI_API_BASE || '',
-    apiKey: env.AI_API_KEY || '',
-    model: env.AI_MODEL || '',
-  };
+  // 智谱遗留兜底（AI_API_BASE/AI_API_KEY/AI_MODEL）已按线路体系重构移除：
+  // 服务器默认线路只允许两个来源——admin 管理端配置（runtimeOverrides）或
+  // 各档位环境变量（MODEL_NORMAL_1_* 等）；都没有时线路就是空配置，
+  // 由 aiService 在落默认线路前抛出明确的"未配置"错误，而不是悄悄打智谱。
   return MODEL_ROUTE_DEFINITIONS.map((definition) => {
     const override = overrides[definition.id] || {};
     const prefix = definition.envPrefix;
     return Object.freeze({
       id: definition.id,
       alias: definition.alias,
-      baseUrl: override.baseUrl || env[`${prefix}_BASE_URL`] || fallback.baseUrl,
-      apiKey: override.apiKey || env[`${prefix}_API_KEY`] || fallback.apiKey,
-      model: override.model || env[`${prefix}_MODEL`] || fallback.model,
+      baseUrl: override.baseUrl || env[`${prefix}_BASE_URL`] || '',
+      apiKey: override.apiKey || env[`${prefix}_API_KEY`] || '',
+      model: override.model || env[`${prefix}_MODEL`] || '',
     });
   });
 }
@@ -102,7 +102,7 @@ function toPublicRoleRoutes(roleRoutes, catalog = createModelCatalog()) {
   }, {});
 }
 
-function toPublicModelConfig(modelConfig, catalog = createModelCatalog()) {
+function toProviderModelView(modelConfig, catalog = createModelCatalog()) {
   const provider = modelConfig?.provider || 'default';
   if (provider === 'default' || provider === 'system') {
     const route = getServerRoute(modelConfig?.routeId, catalog);
@@ -144,6 +144,12 @@ function toPublicModelConfig(modelConfig, catalog = createModelCatalog()) {
     };
   }
   return { provider, managed: false };
+}
+
+// 生图线路与文本 provider 无关，所以不管账号走哪条文本线路都要回显：
+// 用户可能文本用本地 Ollama、生图用自己买的接口。密钥依旧只给尾号。
+function toPublicModelConfig(modelConfig, catalog = createModelCatalog()) {
+  return { ...toProviderModelView(modelConfig, catalog), image: toPublicImageConfig(modelConfig) };
 }
 
 module.exports = {

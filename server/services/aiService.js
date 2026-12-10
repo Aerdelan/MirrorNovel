@@ -717,6 +717,11 @@ function resolveApiConfig(userModelConfig, modelType = 'writing') {
     // 诊断：用户配了自定义模型却看到"上游额度不足 @ 服务器默认线路"时，这一行会
     // 直接说清是"调用方漏传且上下文也没有"，还是"账号本身就是系统线路"。
     console.warn(`[线路] role=${modelType} 落到服务器默认线路（provider=${userModelConfig?.provider || '空配置'}，上下文=${contextConfig ? '有' : '无'}）`);
+    if (!managedRoute.baseUrl || !managedRoute.apiKey || !managedRoute.model) {
+      // 智谱遗留兜底已移除：默认线路未配置时必须显式失败，
+      // 不允许拿空 baseUrl/apiKey 去发请求（只会产生无意义的网络层报错）。
+      throw new Error('服务器默认线路未配置，请在个人设置中改用自备模型（自定义接口 / 本地模型）');
+    }
     return defaults;
   }
 
@@ -932,7 +937,7 @@ async function streamGenerate(systemPrompt, userPrompt, onChunk, signal, apiConf
     console.log(`[线路] ${config.role || 'writing'} → ${new URL(config.baseUrl).host}/${config.model}（来源=${config.routeId || '账号自备'}）`);
   } catch {}
   if (!config.baseUrl || !config.model) {
-    const error = new Error('AI 服务线路尚未配置，请联系管理员填写该线路的服务地址和模型名称');
+    const error = new Error('模型线路尚未配置：请在「我的 → 模型配置」（桌面端为「模型线路」）填写你自己的接口地址与模型名称');
     error.isApiError = true;
     throw error;
   }
