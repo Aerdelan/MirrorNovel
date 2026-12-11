@@ -198,7 +198,7 @@ async function startContinue() {
  else if (status.type === 'token_exhausted') { isGenerating.value = false; continueStatus.value = $t('generate.statusStopped') }
  else if (status.type === 'error') { isGenerating.value = false; continueStatus.value = status.message || $t('continue.errContinue'); notifyModelError(status.message) }
  else if (status.type === 'disconnected') { isGenerating.value = false; continueStatus.value = status.message || $t('common.streamDisconnected') }
- else if (status.type === 'paused') { isGenerating.value = false }
+ else if (status.type === 'paused') { isGenerating.value = false; continueStatus.value = status.message || $t('generate.statusPaused') }
  }, genMode.value)
  } else {
  await novelStore.startImportContinue({
@@ -213,7 +213,7 @@ async function startContinue() {
  else if (status.type === 'token_exhausted') { isGenerating.value = false; continueStatus.value = $t('generate.statusStopped') }
  else if (status.type === 'error') { isGenerating.value = false; continueStatus.value = status.message || $t('continue.errContinue'); notifyModelError(status.message) }
  else if (status.type === 'disconnected') { isGenerating.value = false; continueStatus.value = status.message || $t('common.streamDisconnected') }
- else if (status.type === 'paused') { isGenerating.value = false }
+ else if (status.type === 'paused') { isGenerating.value = false; continueStatus.value = status.message || $t('generate.statusPaused') }
  })
  }
  } catch (e) {

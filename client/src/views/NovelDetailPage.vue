@@ -731,7 +731,13 @@ async function startChapterGen(chapterNum, wc, notes) {
     if (d.elapsedMs) chapterThinkingElapsed.value = Math.round(d.elapsedMs / 1000)
    }
    else if (d.type === 'plan_needs_extension' && detailVisible) alert(d.message || $t('bookshelf.alertPlanMissing'))
-   else if (d.type === 'completed' || d.type === 'chapter_continued' || d.type === 'paused') { generation.ready.value = false; isContinuing.value = false; refreshNovel() }
+   else if (d.type === 'paused') {
+    generation.ready.value = false; isContinuing.value = false; refreshNovel()
+    // 后端在 paused 事件里带了具体原因（重复修订未通过/伏笔核对/进度校验等），
+    // 必须透传给用户，否则"莫名暂停"无法自助排查。
+    if (detailVisible && d.message) alert(d.message)
+   }
+   else if (d.type === 'completed' || d.type === 'chapter_continued') { generation.ready.value = false; isContinuing.value = false; refreshNovel() }
   },
   onError: (message) => { if (!current()) return; generation.ready.value = false; isContinuing.value = false; stopChapterThinkingTicker(); if (detailVisible) alert($t('novelDetail.errGenFailed') + message) },
   onLoadend: () => { if (!current()) return; generation.ready.value = false; isContinuing.value = false; stopChapterThinkingTicker(); refreshNovel() },

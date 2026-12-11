@@ -1551,7 +1551,8 @@ async function startGen() {
  } else if (event.type === 'completed') {
  genStatus.value = $t('generate.statusDone'); genOk.value = true; generating.value = false
  } else if (event.type === 'paused') {
- genStatus.value = $t('generate.statusPaused'); generating.value = false
+ // 透传后端暂停原因（重复修订未通过/进度校验/记忆失败等），便于自助排查
+ genStatus.value = event.message || $t('generate.statusPaused'); generating.value = false
  } else if (event.type === 'token_exhausted') {
  genStatus.value = $t('generate.statusStopped'); generating.value = false
  } else if (event.type === 'plan_needs_extension') {
@@ -1859,7 +1860,7 @@ async function startLNGen() {
  } else if (event.type === 'completed') {
  lnStatus.value = $t('generate.statusDone'); lnOk.value = true; lnGenerating.value = false
  } else if (event.type === 'paused') {
- lnStatus.value = '⏸️ ' + $t('generate.statusPaused'); lnGenerating.value = false
+ lnStatus.value = '⏸️ ' + (event.message || $t('generate.statusPaused')); lnGenerating.value = false
  } else if (event.type === 'token_exhausted') {
  lnStatus.value = $t('generate.statusStopped'); lnGenerating.value = false
  } else if (event.type === 'plan_needs_extension') {
