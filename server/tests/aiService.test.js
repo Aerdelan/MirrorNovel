@@ -3,6 +3,20 @@ const assert = require('node:assert/strict');
 
 const { streamGenerate, resolveApiConfig, MAX_GENERATION_TOKENS, extractProviderMaxTokens, getOutlineRequirements, buildOutlinePrompt, buildChapterPlan, getChapterPlanOutputTokens, buildGenreStyleContract, buildOptimizeAnalysisPrompt, buildOptimizeChapterPrompt, normalizeChapterWordTarget, getFriendlyErrorMessage, buildSystemPrompt, mergeAxes, normalizeAxes, buildStyleProfileBlock, completeOnce } = require('../services/aiService');
 
+// 默认线路测试桩：仓库 .env 不携带任何线路配置（智谱遗留兜底已移除），
+// 而"服务器默认线路"相关用例（route 选择/角色透传/上下文兜底）需要一条
+// 稳定可用的默认线路才能验证纯逻辑。这里用档位环境变量提供，`||=` 不会
+// 覆盖 CI/本地显式设置的值。
+process.env.MODEL_NORMAL_1_BASE_URL ||= 'https://default.test/v1';
+process.env.MODEL_NORMAL_1_API_KEY ||= 'sk-default-test';
+process.env.MODEL_NORMAL_1_MODEL ||= 'glm-4.7-flash';
+process.env.MODEL_VIP_BASE_URL ||= 'https://default.test/v1';
+process.env.MODEL_VIP_API_KEY ||= 'sk-vip-test';
+process.env.MODEL_VIP_MODEL ||= 'glm-4.7-flash';
+process.env.MODEL_SVIP_BASE_URL ||= 'https://default.test/v1';
+process.env.MODEL_SVIP_API_KEY ||= 'sk-svip-test';
+process.env.MODEL_SVIP_MODEL ||= 'glm-4.7-flash';
+
 function providerStream(frames) {
   let index = 0;
   return { ok: true, body: { getReader: () => ({ read: async () => index < frames.length
