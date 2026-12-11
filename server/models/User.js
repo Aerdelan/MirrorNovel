@@ -47,6 +47,10 @@ const userSchema = new mongoose.Schema({
       cloudWritingModel: { type: String, default: '' },
       cloudPolishModel: { type: String, default: '' },
       cloudReasoningModel: { type: String, default: '' },
+      // 生图线路与文本 provider 无关，独立存一份；密钥同样是 secretBox 密文。
+      imageBaseUrl: { type: String, default: '' },
+      imageModel: { type: String, default: '' },
+      imageApiKey: { type: String, default: '' },
     },
     default: () => ({ provider: 'default' }),
   },

@@ -1,4 +1,3 @@
-const { normalizeImageGeneration } = require('../config/imageGeneration');
 const { open } = require('./secretBox');
 
 let queue = Promise.resolve();
@@ -64,9 +63,9 @@ async function generateImage({ model, prompt, size = '1024x1024', n = 1, timeout
 }
 
 function chooseImageModel(config, modelId) {
-  const normalized = normalizeImageGeneration(config);
-  const model = normalized.models.find((model) => model.id === modelId) || normalized.models[0];
-  return { ...model, apiKey: open(model.apiKey) };
+  const models = Array.isArray(config?.models) ? config.models : [];
+  const model = models.find((item) => item?.id === modelId) || models[0];
+  return model ? { ...model, apiKey: open(model.apiKey) } : null;
 }
 
 module.exports = { imageEndpoint, generateImage, chooseImageModel };

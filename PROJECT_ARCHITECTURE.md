@@ -11,9 +11,9 @@ MirrorNovel 是一个 AI 小说创作平台，提供小说生成、轻小说生�
 | 工程 | 技术 | 当前职责 |
 |---|---|---|
 | 用户端 Web `client/` | Vue 3 + Pinia + Vue Router + Vite | 生成、续写、润色、书架、参考库、剧本、写作样稿、个人资料和登录 |
-| 管理端 Web `admin/` | Vue 3 + Vue Router + Vite | 数据概览、用户管理、Token 用量、文本模型 / 剧本 / 生图线路配置 |
+| 管理端 Web `admin/` | Vue 3 + Vue Router + Vite | 数据概览、用户管理、Token 用量（文本模型与生图线路一律由用户自备） |
 | 桌面端 `desktop/` | Electron + Vue 3 | 三栏工作台、本地静态服务与 API 代理、本机多线路配置；通过 Vite alias 复用 `client/src` |
-| App 端 `app/` | uni-app Vue 3 + Capacitor | 移动端生成、续写、润色、书架和个人资料，独立实现 |
+| App 端 `app/` | uni-app Vue 3 + Capacitor | 移动端生成、续写、润色、书架和个人资料，独立实现；「我的」页直接填自备接口地址 / 密钥 / 各任务模型，与网页端共用 `PUT /api/auth/model-config` 的 `provider: 'cloud'` 契约 |
 | 服务端 `server/` | Node.js + Express | REST API、SSE 流式生成、鉴权、分布式租约与任务调度 |
 | 公共模块 `shared/` | ESM | 验证码重试间隔与蓝图文本兼容处理，被 client / app / server 引用 |
 | 数据库 | MongoDB + Mongoose | 用户、作品、任务租约、参考库、剧本、写作偏好等 14 个集合 |
@@ -45,7 +45,7 @@ server/index.js  ── 11 个路由组
         ├── /api/writing-feedback   routes/writingFeedback.js    ── WritingFeedback
         ├── /api/writing-preferences routes/writingPreferences.js ── WritingPreference
         ├── /api/style-revisions    routes/styleRevisions.js     ── WritingStyleRevision
-        ├── /api/admin              routes/admin.js              ── User / SysConfig / modelCatalog
+        ├── /api/admin              routes/admin.js              ── User / SysConfig
         └── /api/health             邮件与 API 健康状态
                 │
                 ├── services/aiService.js / novelContext.js / storyState.js
@@ -82,11 +82,12 @@ server/index.js  ── 11 个路由组
 
 `server/routes/auth.js` 负责注册、登录、JWT 鉴权、个人资料、模型配置、邀请信息、公告和 Ollama 模型探测。密码由 `bcryptjs` 加密，验证码使用 `VerificationCode` 并带 TTL 过期索引。`server/middleware/authRateLimits.js` 对验证码与登录接口做速率限制。
 
-模型配置分三层：
+模型配置以用户自备为准（托管 SaaS 线路已暂停，管理端不再代用户配置文本模型）：
 
-1. **用户级任务线路**：保存在 `User.modelConfig`，任务角色为 `outline`、`writing`、`reasoning`、`polish`。
-2. **管理端线路目录**：由 `server/config/modelCatalog.js` 和环境变量生成，数据库中的 `SysConfig(model_catalog)` 可覆盖线路配置。
-3. **桌面端本机线路**：`desktop/src/views/ModelRoutesPage.vue` 与 `composables/useModelConfig.js` 管理多条本机线路，经 `x-mn-model-config` 请求头传给服务端，不写入数据库。
+1. **用户级自备模型**：保存在 `User.modelConfig`，任务角色为 `outline`、`writing`、`reasoning`、`polish`。网页端「我的 → 模型配置」写账号配置，移动端 `app/src/pages/profile/profile.vue` 写同一份（只有自备云线路，不再有平台线路 picker），桌面端也可以把本机默认线路同步进账号。
+2. **账号自备生图线路**：同一份 `User.modelConfig` 里的 `imageBaseUrl` / `imageModel` / `imageApiKey`，与文本 provider 无关（文本走本地 Ollama、生图走自己买的接口是合法组合）。`server/config/imageGeneration.js` 的 `accountImageConfig()` 把它整理成至多一条可用线路，`applyImageInput()` 负责部分更新、密钥封存与「清空即删密钥」。接口地址与文本线路同域名时可复用文本密钥，跨域名绝不自动带过去。
+3. **服务端默认线路**：`server/config/modelCatalog.js` 仅由环境变量与历史 `SysConfig(model_catalog)` 提供，作为老账号（`provider: 'system'`）和内部调用的兜底；没有管理端配置入口，`/api/admin/models` 已移除。
+4. **桌面端本机线路**：`desktop/src/views/ModelRoutesPage.vue` 与 `composables/useModelConfig.js` 管理多条本机线路，经 `x-mn-model-config` 请求头传给服务端，不写入数据库。生图线路存进账号，因此桌面端用单独的 `PUT /auth/image-config` 保存，避免整份 `PUT /model-config` 覆盖时顺手把文本 provider 改成 `cloud`。
 
 密钥使用 `secretBox.js` 加密保存，公开接口只返回配置状态或尾部提示。`/auth/model-config/verify` 用于保存前测试连接。
 
@@ -143,7 +144,8 @@ server/index.js  ── 11 个路由组
 - 数据概览：用户数、小说数、完成数、进行中数量。
 - 用户搜索、禁用和启用。
 - Token 用量归因报表。
-- 文本模型线路、剧本输出预算与生图线路配置。
+
+创作相关参数不再进管理端：文本模型与生图线路由用户自备（见 3.1），剧本输出预算直接沿用 `config/screenplayGeneration.js` 的默认常量。`/api/admin/screenplay-generation` 与 `/api/admin/image-generation` 已移除。
 
 ### 3.11 桌面端特有行为
 
@@ -221,7 +223,8 @@ ForgotPasswordPage
 | POST | `/register` | 注册 | 否 |
 | POST | `/login` | 登录 | 否 |
 | GET / PUT | `/profile` | 当前用户资料 | 是 |
-| GET / PUT | `/model-config` | 获取 / 保存模型配置 | 是 |
+| GET / PUT | `/model-config` | 获取 / 保存模型配置（含账号生图线路） | 是 |
+| PUT | `/image-config` | 只更新账号生图线路，不动文本 provider | 是 |
 | POST | `/model-config/verify` | 测试模型线路连接 | 是 |
 | GET | `/stats` | 用户写作统计 | 是 |
 | GET | `/invite-info` | 邀请信息 | 是 |
@@ -307,7 +310,7 @@ ForgotPasswordPage
 | POST | `/projects/:id/episodes/:episodeNumber/generate` | 单集生成 |
 | GET | `/projects/:id/generation-task` | 任务状态 |
 | POST | `/projects/:id/batch/start`、`/batch/progress`、`/batch/cancel` | 批量生成、进度与取消 |
-| GET | `/image-config`、`/image-proxy` | 生图线路配置与图片代理 |
+| GET | `/image-config`、`/image-proxy` | 当前账号的生图线路状态与图片代理 |
 | POST | `/projects/:id/image-assets/:assetIndex/retry` | 重试失败资产 |
 
 ### 写作偏好体系
@@ -326,9 +329,6 @@ ForgotPasswordPage
 | GET | `/dashboard` | 管理概览 |
 | GET / PUT | `/users`、`/users/:id` | 用户列表与状态修改 |
 | GET | `/token-usage` | Token 用量归因 |
-| GET / PUT | `/models` | 文本模型线路配置 |
-| GET / PUT | `/screenplay-generation` | 剧本输出预算配置 |
-| GET / PUT | `/image-generation` | 生图线路配置 |
 
 ### 健康状态
 
@@ -338,7 +338,7 @@ ForgotPasswordPage
 
 | 集合 | Model | 主要内容 |
 |---|---|---|
-| `users` | User | 邮箱、bcrypt 密码、角色、邀请信息、模型配置 |
+| `users` | User | 邮箱、bcrypt 密码、角色、邀请信息、模型配置（文本线路 + 生图线路） |
 | `novels` | Novel | 作品设定、章节、计划、蓝图、上下文、语义记忆、风格版本快照与编辑任务 |
 | `writingpersonas` | WritingPersona | 作者声线、语气、规则、词汇、六轴与适用题材 |
 | `sysconfigs` | SysConfig | 模型目录、联网取材等通用 KV 配置 |

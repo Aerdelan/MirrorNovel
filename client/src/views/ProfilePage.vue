@@ -99,18 +99,12 @@
  <div v-if="configMsg" class="config-msg" :class="{ ok: configMsgOk }">{{ configMsg }}</div>
  </div>
 
- <!-- 生成线路配置（Web 端）：仅传 routeId，不暴露底层模型信息 -->
+ <!-- 模型配置（Web 端）：与桌面端一致，线路全部由用户自己填写，密钥只在服务端加密保存 -->
  <div v-if="!isDesktop" class="card model-config-card">
- <div class="section-title">{{ $t('profile.aiConfig') }}</div>
- <div class="config-desc">{{ $t('profile.aiConfigDesc') }}</div>
+ <div class="section-title">{{ $t('profile.webModelTitle') }}</div>
+ <div class="config-desc">{{ $t('profile.webModelDesc') }}</div>
+ <div v-if="legacySystemAccount" class="config-desc notice">{{ $t('profile.systemRouteRetired') }}</div>
 
- <label class="custom-model-toggle">
- <input type="checkbox" v-model="useCustomModel" :disabled="savingConfig" />
- <span>{{ $t('profile.useCustomModel') }}</span>
- </label>
- <div class="config-desc">{{ $t('profile.useCustomModelDesc') }}</div>
-
- <template v-if="useCustomModel">
  <div class="form-group">
  <label for="custom-base-url">{{ $t('profile.customBaseUrl') }}</label>
  <input id="custom-base-url" v-model="customModel.baseUrl" class="input" :placeholder="$t('profile.customBaseUrlHint')" :disabled="savingConfig" autocomplete="off" spellcheck="false" />
@@ -131,41 +125,27 @@
  <input :id="`custom-${role.key}-model`" v-model="customModel[role.key]" class="input" :disabled="savingConfig" spellcheck="false" />
  </div>
  </details>
+ <details class="role-routes-details">
+ <summary>{{ $t('profile.imageRouteTitle') }}</summary>
+ <div class="config-desc role-routes-desc">{{ $t('profile.imageRouteDesc') }}</div>
+ <div class="form-group">
+ <label for="image-base-url">{{ $t('profile.imageBaseUrl') }}</label>
+ <input id="image-base-url" v-model="imageRoute.baseUrl" class="input" :placeholder="$t('profile.imageBaseUrlHint')" :disabled="savingConfig" autocomplete="off" spellcheck="false" />
+ </div>
+ <div class="form-group">
+ <label for="image-model-name">{{ $t('profile.imageModelName') }}</label>
+ <input id="image-model-name" v-model="imageRoute.model" class="input" :placeholder="$t('profile.imageModelNameHint')" :disabled="savingConfig" spellcheck="false" />
+ </div>
+ <div class="form-group">
+ <label for="image-api-key">{{ $t('profile.imageApiKey') }}</label>
+ <input id="image-api-key" v-model="imageRoute.apiKey" class="input" type="password" :placeholder="imageKeyConfigured ? $t('profile.imageApiKeyKeep') : $t('profile.imageApiKeyHint')" :disabled="savingConfig" autocomplete="new-password" />
+ </div>
+ </details>
  <button class="btn btn-outline btn-block" style="margin-top:14px;" :disabled="testing || !customModel.baseUrl || !customModel.writing" :aria-busy="testing" @click="testCustomModel">
  {{ testing ? $t('common.loading') : $t('profile.testModel') }}
  </button>
- </template>
 
- <template v-else>
- <div class="form-group route-selector">
- <label for="generation-route">{{ $t('profile.routeSelect') }}</label>
- <select id="generation-route" v-model="modelConfig.routeId" class="input select-input" :disabled="savingConfig">
- <option v-for="route in publicRoutes" :key="route.id" :value="route.id">
- {{ routeLabel(route.id) }}
- </option>
- </select>
- </div>
- <div class="current-route">
- <span>{{ $t('profile.routeCurrent') }}</span>
- <strong>{{ routeLabel(modelConfig.routeId) }}</strong>
- </div>
-
- <details class="role-routes-details">
- <summary>{{ $t('profile.roleRoutesTitle') }}</summary>
- <div class="config-desc role-routes-desc">{{ $t('profile.roleRoutesDesc') }}</div>
- <div v-for="role in modelRoles" :key="role.key" class="form-group role-route-row">
- <label :for="`role-route-${role.key}`">{{ $t(`profile.${role.labelKey}`) }}</label>
- <select :id="`role-route-${role.key}`" v-model="modelConfig.roleRoutes[role.key]" class="input select-input" :disabled="savingConfig">
- <option value="">{{ $t('profile.lineFollowDefault') }}</option>
- <option v-for="route in publicRoutes" :key="route.id" :value="route.id">
- {{ routeLabel(route.id) }}
- </option>
- </select>
- </div>
- </details>
-  </template>
-
- <button class="btn btn-primary btn-block" style="margin-top:14px;" :disabled="savingConfig || (!useCustomModel && !publicRoutes.length) || (useCustomModel && (!customModel.baseUrl || !customModel.writing))" :aria-busy="savingConfig" @click="saveConfig">
+ <button class="btn btn-primary btn-block" style="margin-top:14px;" :disabled="savingConfig || !customModel.baseUrl || !customModel.writing" :aria-busy="savingConfig" @click="saveConfig">
  {{ savingConfig ? $t('common.loading') : $t('profile.saveConfig') }}
  </button>
  <div v-if="configMsg" class="config-msg" :class="{ ok: configMsgOk }">{{ configMsg }}</div>
@@ -195,32 +175,25 @@ const newNickname = ref('')
 // 邀请
 const inviteInfo = ref({ inviteCode: '', inviteCount: 0, inviteRewards: 0, inviteLink: '' })
 
-const routeDefinitions = [
- { id: 'normal_1', labelKey: 'lineStandardOne' },
- { id: 'normal_2', labelKey: 'lineStandardTwo' },
- { id: 'advanced_1', labelKey: 'lineAdvancedOne' },
- { id: 'vip', labelKey: 'lineVip' },
- { id: 'svip', labelKey: 'lineSvip' },
-]
-const publicRoutes = ref([...routeDefinitions])
 const modelRoles = [
  { key: 'outline', labelKey: 'modelOutline' },
  { key: 'writing', labelKey: 'modelWriting' },
  { key: 'reasoning', labelKey: 'modelReasoning' },
  { key: 'polish', labelKey: 'modelPolish' },
 ]
-const modelConfig = ref({ routeId: 'normal_1', routeAlias: '', roleRoutes: {} })
 const savingConfig = ref(false)
 const savingNickname = ref(false)
 const copyingInvite = ref(false)
 const configMsg = ref('')
 const configMsgOk = ref(false)
 
-// ===== Web 端自定义模型：存账号（密钥服务端加密），勾选=走自己的模型，取消=走系统线路 =====
-const useCustomModel = ref(false)
+// ===== Web 端自备模型：存账号（密钥服务端加密），所有 AI 任务都走这份配置 =====
 const customModel = ref({ baseUrl: '', apiKey: '', writing: '', outline: '', reasoning: '', polish: '' })
 const apiKeyConfigured = ref(false)
 const apiKeyHint = ref('')
+const legacySystemAccount = ref(false)
+const imageRoute = ref({ baseUrl: '', model: '', apiKey: '' })
+const imageKeyConfigured = ref(false)
 const testing = ref(false)
 const customModelRoles = [
  { key: 'outline', labelKey: 'modelOutline' },
@@ -282,35 +255,6 @@ function saveDesktopRoutes() {
  loadLocalRoutes()
  configMsg.value = $t('desktop.profile.savedAssign')
  configMsgOk.value = true
-}
-
-/**
- * 线路显示名：优先用"实际在用的模型名"（如 glm-4.7、deepseek-chat），
- * 这样用户看到的就是自己真正在用的模型，而不是"普通线路模型一/VIP线路模型"这类
- * 内部档位叫法；模型名拿不到时才回落到别名。
- */
-function routeLabel(routeId) {
- const route = publicRoutes.value.find(item => item.id === routeId) || routeDefinitions.find(item => item.id === routeId)
- if (route?.model) return route.model
- if (route?.alias) return route.alias
- const fallback = routeDefinitions.find(item => item.id === routeId) || routeDefinitions[0]
- return t(`profile.${fallback.labelKey}`)
-}
-
-function applyPublicRoutes(payload) {
- const rawRoutes = payload?.routes || payload?.publicRoutes || payload?.availableRoutes || payload?.routeCatalog || []
- const availableIds = rawRoutes
-  .map(route => route?.id || route?.routeId)
-  .filter(id => routeDefinitions.some(route => route.id === id))
- const modelById = new Map()
- rawRoutes.forEach(route => {
-  const id = route?.id || route?.routeId
-  if (id && route?.model) modelById.set(id, String(route.model))
- })
- publicRoutes.value = (availableIds.length
-  ? routeDefinitions.filter(route => availableIds.includes(route.id))
-  : [...routeDefinitions]
- ).map(route => ({ ...route, model: modelById.get(route.id) || '' }))
 }
 
 // 统计
@@ -396,61 +340,49 @@ async function loadModelConfig() {
  try {
  const payload = await authStore.getModelConfig()
  const config = payload?.modelConfig || payload || {}
- applyPublicRoutes(payload)
- const routeId = publicRoutes.value.some(route => route.id === config.routeId) ? config.routeId : publicRoutes.value[0]?.id
- const roleRoutes = {}
- modelRoles.forEach(({ key }) => {
-  const value = config.roleRoutes?.[key]
-  roleRoutes[key] = publicRoutes.value.some(route => route.id === value) ? value : ''
- })
- modelConfig.value = { routeId: routeId || 'normal_1', routeAlias: routeLabel(routeId), roleRoutes }
- // 自定义模型状态：provider=cloud 表示当前勾选；配置内容无论勾选与否都会回传，方便随时切回
- useCustomModel.value = config.provider === 'cloud'
+ legacySystemAccount.value = config.provider !== 'cloud'
  apiKeyConfigured.value = Boolean(config.apiKeyConfigured)
  apiKeyHint.value = config.apiKeyHint || ''
+ // 只有自备云模型才回填：老账号若停在系统线路/本地 Ollama 上，把那些地址写进
+ // 这个表单再保存，会得到一份地址能填上、密钥却为空的半成品配置。
+ const stored = config.provider === 'cloud' ? config : {}
  customModel.value = {
-  baseUrl: config.baseUrl || '',
+  baseUrl: stored.baseUrl || '',
   apiKey: '',
-  writing: config.models?.writing || '',
-  outline: config.models?.outline || '',
-  reasoning: config.models?.reasoning || '',
-  polish: config.models?.polish || '',
+  writing: stored.models?.writing || '',
+  outline: stored.models?.outline || '',
+  reasoning: stored.models?.reasoning || '',
+  polish: stored.models?.polish || '',
  }
-} catch (e) { console.error('Failed to load route config:', e) }
+ // 生图线路与文本 provider 无关，账号里填过就回填，不管文本走哪条线路。
+ const image = config.image?.models?.[0] || {}
+ imageRoute.value = { baseUrl: image.baseUrl || '', model: image.model || '', apiKey: '' }
+ imageKeyConfigured.value = Boolean(image.apiKeyConfigured)
+} catch (e) { console.error('Failed to load model config:', e) }
 }
 
 async function saveConfig() {
  savingConfig.value = true; configMsg.value = ''
  try {
- const payload = useCustomModel.value
-  ? {
-   provider: 'cloud',
-   cloudBaseUrl: customModel.value.baseUrl,
-   cloudApiKey: customModel.value.apiKey, // 留空 = 保持已保存的密钥不变
-   cloudWritingModel: customModel.value.writing,
-   cloudOutlineModel: customModel.value.outline,
-   cloudReasoningModel: customModel.value.reasoning,
-   cloudPolishModel: customModel.value.polish,
-  }
-  : {
-   provider: 'system',
-   routeId: modelConfig.value.routeId,
-   roleRoutes: { ...modelConfig.value.roleRoutes },
-  }
- const response = await authStore.saveModelConfig(payload)
+ const response = await authStore.saveModelConfig({
+  provider: 'cloud',
+  cloudBaseUrl: customModel.value.baseUrl,
+  cloudApiKey: customModel.value.apiKey, // 留空 = 保持已保存的密钥不变
+  cloudWritingModel: customModel.value.writing,
+  cloudOutlineModel: customModel.value.outline,
+  cloudReasoningModel: customModel.value.reasoning,
+  cloudPolishModel: customModel.value.polish,
+  imageBaseUrl: imageRoute.value.baseUrl,
+  imageModel: imageRoute.value.model,
+  imageApiKey: imageRoute.value.apiKey, // 留空 = 保持已保存的生图密钥不变
+ })
  const savedConfig = response?.modelConfig || response || {}
- if (useCustomModel.value) {
-  apiKeyConfigured.value = Boolean(savedConfig.apiKeyConfigured)
-  apiKeyHint.value = savedConfig.apiKeyHint || ''
-  customModel.value.apiKey = ''
- } else {
-  if (savedConfig.routeId) modelConfig.value.routeId = savedConfig.routeId
-  modelRoles.forEach(({ key }) => {
-   modelConfig.value.roleRoutes[key] = publicRoutes.value.some(route => route.id === savedConfig.roleRoutes?.[key])
-    ? savedConfig.roleRoutes[key] : ''
-  })
-  modelConfig.value.routeAlias = routeLabel(modelConfig.value.routeId)
- }
+ apiKeyConfigured.value = Boolean(savedConfig.apiKeyConfigured)
+ apiKeyHint.value = savedConfig.apiKeyHint || ''
+ customModel.value.apiKey = ''
+ imageKeyConfigured.value = Boolean(savedConfig.image?.models?.[0]?.apiKeyConfigured)
+ imageRoute.value.apiKey = ''
+ legacySystemAccount.value = false
  configMsg.value = ' ' + t('profile.saved')
  configMsgOk.value = true
  } catch (e) {
@@ -535,16 +467,13 @@ async function handleLogout() {
 .toggle-btn { flex: 1; padding: 10px; border: 2px solid var(--border-color); border-radius: 10px; font-size: 14px; font-weight: 600; background: #f8f8f8; cursor: pointer; font-family: inherit; transition: all 0.2s; }
 .toggle-btn.active { border-color: var(--primary-color); background: var(--primary-light); }
 .model-config-card { border: 1px solid var(--warning-border); }
-.custom-model-toggle { display: flex; align-items: center; gap: 8px; margin: 12px 0 4px; font-weight: 600; cursor: pointer; }
-.custom-model-toggle input { width: 16px; height: 16px; accent-color: var(--primary, #6366f1); }
 .route-selector { margin-top: 14px; }
 .role-routes-details { margin-top: 14px; border-top: 1px solid var(--border-color); padding-top: 12px; }
 .role-routes-details summary { cursor: pointer; color: var(--primary-hover); font-size: 13px; font-weight: 600; }
 .role-routes-desc { margin-top: 10px; margin-bottom: 12px; }
 .role-route-row { margin-bottom: 12px; }
-.current-route { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--card-border); border-radius: 8px; color: var(--text-secondary); background: var(--primary-light); font-size: 13px; }
-.current-route strong { min-width: 0; color: var(--primary-hover); text-align: right; overflow-wrap: anywhere; }
 .config-desc { font-size: 12px; color: var(--text-light); margin-bottom: 12px; }
+.config-desc.notice { color: var(--warning, #b45309); background: var(--accent-light); border-radius: 8px; padding: 10px 12px; }
 .form-group { margin-bottom: 14px; }
 .form-group label { display: block; font-size: 13px; font-weight: 500; color: var(--text-secondary); margin-bottom: 6px; }
 .select-input { appearance: auto; cursor: pointer; }

@@ -23,22 +23,19 @@ const {
   normalizeScreenplayGeneration,
   getScreenplayOutputTokens,
 } = require('../config/screenplayGeneration');
-const SysConfig = require('../models/SysConfig');
-const { normalizeImageGeneration } = require('../config/imageGeneration');
+const { accountImageConfig, toPublicImageConfig, ACCOUNT_IMAGE_MODEL_ID } = require('../config/imageGeneration');
 const { chooseImageModel, generateImage } = require('../services/imageService');
 const { sceneEditSnapshot, validateSceneEdit } = require('../services/screenplaySceneEdit');
 
 const MAX_SCREENPLAY_DURATION_SECONDS = 86400;
-const SCREENPLAY_GENERATION_CONFIG_KEY = 'screenplay_generation';
-const IMAGE_GENERATION_CONFIG_KEY = 'image_generation';
 const activeBatchWorkers = new Map();
 const activeEpisodeWorkers = new Map();
 
 router.get('/image-config', auth, async (req, res) => {
   try {
-    const stored = await SysConfig.findOne({ key: IMAGE_GENERATION_CONFIG_KEY }).lean();
-    const config = normalizeImageGeneration(stored?.value);
-    res.json({ minIntervalMs: config.minIntervalMs, models: config.models.map((model) => ({ id: model.id, alias: model.alias, configured: Boolean(model.baseUrl && model.model && model.apiKey) })) });
+    // 生图线路来自账号自备配置（「我的 → 模型配置」），管理端不再代配，
+    // 所以这里只回显"配到哪一步了"，绝不回传密钥。
+    res.json(toPublicImageConfig(req.user.modelConfig));
   } catch (error) { res.status(500).json({ message: '读取生图配置失败', error: redactError(error.message) }); }
 });
 
@@ -457,33 +454,15 @@ function fillRepairExecutionFields(scenes, episode, productionRule) {
   });
 }
 
-async function loadScreenplayGenerationConfig() {
-  try {
-    const SysConfig = require('../models/SysConfig');
-    const stored = await SysConfig.findOne({ key: SCREENPLAY_GENERATION_CONFIG_KEY }).lean();
-    return normalizeScreenplayGeneration(stored?.value);
-  } catch (error) {
-    console.warn('[Screenplay] 无法读取动态 token 配置，使用默认值:', error.message);
-    return DEFAULT_SCREENPLAY_GENERATION;
-  }
-}
-
-async function loadImageGenerationConfig() {
-  try {
-    const stored = await SysConfig.findOne({ key: IMAGE_GENERATION_CONFIG_KEY }).lean();
-    return normalizeImageGeneration(stored?.value);
-  } catch (error) {
-    console.warn('[Screenplay] 无法读取生图配置，使用默认值:', error.message);
-    return normalizeImageGeneration();
-  }
-}
+// 剧本输出预算不再由管理端配置，直接沿用 config/screenplayGeneration 的默认常量；
+// 生图线路则来自发起请求的用户账号，见 accountImageConfig。
 
 function normalizeImageOptions(input = {}) {
   const source = input && typeof input === 'object' ? input : {};
   const enabled = Boolean(source.enabled);
   const options = {
     enabled,
-    modelId: String(source.modelId || 'image_1').slice(0, 40),
+    modelId: String(source.modelId || ACCOUNT_IMAGE_MODEL_ID).slice(0, 40),
     characterPortraits: Boolean(source.characterPortraits),
     relationshipChart: Boolean(source.relationshipChart),
     transitionBoards: Boolean(source.transitionBoards),
@@ -580,10 +559,10 @@ function characterVisualAnchors(bible, names = []) {
 async function generateProjectImageAssets(project, req, scope = 'bible', scenes = [], episodeNumber = null) {
   const options = normalizeImageOptions(project.imageGeneration);
   if (!options.enabled) return;
-  const config = await loadImageGenerationConfig();
+  const config = accountImageConfig(req.user?.modelConfig);
   const imageModel = chooseImageModel(config, options.modelId);
   if (!imageModel?.baseUrl || !imageModel?.apiKey) {
-    project.imageGeneration = { ...options, status: 'failed', lastError: '已开启生图，但所选生图线路尚未配置完整' };
+    project.imageGeneration = { ...options, status: 'failed', lastError: '已开启生图，但账号里的生图线路还没配齐（在「我的 → 模型配置」，桌面端为「模型线路」，填写生图接口地址、模型名与密钥）' };
     await persistImageState(project);
     return;
   }
@@ -676,7 +655,7 @@ router.get('/image-proxy', auth, async (req, res) => {
     if (!isProxyableImageUrl(target)) {
       return res.status(403).json({ message: '仅允许代理公网 http/https 图片地址' });
     }
-    const config = await loadImageGenerationConfig();
+    const config = accountImageConfig(req.user?.modelConfig);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
     // 若生图服务的文件接口要求鉴权，附带所配线路的密钥回源
@@ -730,8 +709,11 @@ router.post('/projects/:id/image-assets/:assetIndex/retry', auth, async (req, re
     const asset = assets[index];
     if (!asset) return res.status(404).json({ message: '视觉资产不存在' });
     if (asset.status !== 'failed') return res.status(400).json({ message: '该视觉资产无需重试' });
-    const config = await loadImageGenerationConfig();
+    const config = accountImageConfig(req.user?.modelConfig);
     const model = chooseImageModel(config, asset.modelId || project.imageGeneration?.modelId);
+    if (!model?.baseUrl || !model?.apiKey) {
+      return res.status(400).json({ message: '账号里的生图线路还没配齐，先在「我的 → 模型配置」（桌面端为「模型线路」）填好接口地址、模型名与密钥再重试' });
+    }
     const result = await generateImage({ model, prompt: asset.prompt, size: asset.size, n: asset.n || asset.urls?.length || 1, minIntervalMs: config.minIntervalMs });
     const replacement = { ...asset.toObject?.() || asset, urls: result.urls, size: result.size, status: 'completed', error: '', retriedAt: new Date() };
     const saved = await Screenplay.findOneAndUpdate(
@@ -839,8 +821,7 @@ async function estimateEpisodeRequestTimeoutMs(projectId, userId, episodeNumber)
     const project = await Screenplay.findOne({ _id: projectId, userId }).select('episodeDurationSeconds episodes').lean();
     const episode = (project?.episodes || []).find((item) => item.episodeNumber === Number(episodeNumber));
     const requirements = getScriptRequirements(
-      Number(episode?.durationSeconds) || Number(project?.episodeDurationSeconds) || 120,
-      await loadScreenplayGenerationConfig()
+      Number(episode?.durationSeconds) || Number(project?.episodeDurationSeconds) || 120
     );
     if (requirements.sceneCount > 10) {
       return requirements.sceneCount * 10 * 60 * 1000 + 10 * 60 * 1000;
@@ -1252,7 +1233,7 @@ router.post('/projects/:id/develop', auth, creativeOperation('screenplay_develop
     const source = project.sourceType === 'adaptation'
       ? `【改编小说】\n标题：${project.sourceSnapshot?.title || ''}\n大纲：${String(project.sourceSnapshot?.outline || '').slice(0, 10000)}\n世界观：${String(project.sourceSnapshot?.worldSetting || '').slice(0, 3500)}\n已写剧情摘要：${String(project.sourceSnapshot?.chapterSummaries || '').slice(-7000)}\n动态蓝图：${JSON.stringify(project.sourceSnapshot?.blueprint || {}).slice(0, 14000)}\n原作人格：${JSON.stringify(project.sourceSnapshot?.persona || {}).slice(0, 4000)}`
       : `【原创设定】\n${project.concept || '请先构建一个具有明确人物关系和连续冲突的短剧设定。'}${project.conceptExpansion ? `\n【AI扩展设定${project.includeMainlinePlanning ? '（含主线规划）' : '（未指定唯一主线）'}】\n${conceptExpansionText(project.conceptExpansion)}` : ''}`;
-    const requirements = getScriptRequirements(project.episodeDurationSeconds, await loadScreenplayGenerationConfig());
+    const requirements = getScriptRequirements(project.episodeDurationSeconds);
     const productionRule = project.productionTarget === 'video'
       ? '交付给视频生成工具：场景必须可视化、单场地点明确，productionNotes 写镜头景别、主体动作、画面重点和转场，不写无法呈现的抽象说明。'
       : '交付给实拍团队：场景必须可执行，productionNotes 写布景重点、人物走位、必要道具和声音提示，避免无法拍摄的内容。';
@@ -1459,7 +1440,6 @@ router.post('/projects/:id/develop-stream', auth, creativeOperation('screenplay_
     const source = project.sourceType === 'adaptation'
       ? `【改编小说】\n标题：${project.sourceSnapshot?.title || ''}\n大纲：${String(project.sourceSnapshot?.outline || '').slice(0, 10000)}\n世界观：${String(project.sourceSnapshot?.worldSetting || '').slice(0, 3500)}\n已写剧情摘要：${String(project.sourceSnapshot?.chapterSummaries || '').slice(-7000)}\n动态蓝图：${JSON.stringify(project.sourceSnapshot?.blueprint || {}).slice(0, 14000)}\n原作人格：${JSON.stringify(project.sourceSnapshot?.persona || {}).slice(0, 4000)}`
       : `【原创设定】\n${project.concept || '请先构建一个具有明确人物关系和连续冲突的短剧设定。'}${project.conceptExpansion ? `\n【AI扩展设定${project.includeMainlinePlanning ? '（含主线规划）' : '（未指定唯一主线）'}】\n${conceptExpansionText(project.conceptExpansion)}` : ''}`;
-    await loadScreenplayGenerationConfig();
     const productionRule = project.productionTarget === 'video'
       ? '交付给视频生成工具：场景必须可视化、单场地点明确，productionNotes 写镜头景别、主体动作、画面重点和转场，不写无法呈现的抽象说明。'
       : '交付给实拍团队：场景必须可执行，productionNotes 写布景重点、人物走位、必要道具和声音提示，避免无法拍摄的内容。';
@@ -1767,8 +1747,7 @@ router.post('/projects/:id/episodes/:episodeNumber/generate', auth, generationRa
     };
     await persistScreenplayEpisode(project, episodeNumber, episode);
     const previous = project.episodes.find((item) => item.episodeNumber === episodeNumber - 1);
-    const screenplayGeneration = await loadScreenplayGenerationConfig();
-    const requirements = getScriptRequirements(episode.durationSeconds || project.episodeDurationSeconds, screenplayGeneration);
+    const requirements = getScriptRequirements(episode.durationSeconds || project.episodeDurationSeconds);
 
     const generationTask = await beginTask({
       userId: req.userId,

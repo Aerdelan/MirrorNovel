@@ -33,7 +33,7 @@ function unexpectedStreamEnd(xhr, parser) {
 // 桌面端「模型线路」页配置的本机线路通过 x-mn-model-config 头下发。
 // axios 实例与 useSSE 都已带上，但本文件里 /generate、/continue、/continue-import、
 // /polish 走的是裸 XMLHttpRequest，历史上漏带这个头——导致「大纲/蓝图正常、
-// 整本生成报‘AI 服务线路尚未配置’」（生成回落到了账号配置）。统一在此补上。
+// 整本生成报‘模型线路尚未配置’」（生成回落到了账号配置）。统一在此补上。
 function applyModelOverrideHeader(xhr) {
  try {
   const headerValue = buildModelOverrideHeader()

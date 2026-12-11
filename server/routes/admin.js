@@ -3,12 +3,6 @@ const router = express.Router();
 const adminAuth = require('../middleware/adminAuth');
 const User = require('../models/User');
 const Novel = require('../models/Novel');
-const SysConfig = require('../models/SysConfig');
-const {
-  MODEL_ROUTE_DEFINITIONS,
-  createModelCatalog,
-  setCatalogOverrides,
-} = require('../config/modelCatalog');
 
 router.use(adminAuth);
 
@@ -315,78 +309,8 @@ router.get('/token-usage', async (req, res) => {
   }
 });
 
-function modelRouteView(route) {
-  return {
-    id: route.id,
-    alias: route.alias,
-    baseUrl: route.baseUrl || '',
-    model: route.model || '',
-    apiKeyConfigured: Boolean(route.apiKey),
-    configured: Boolean(route.baseUrl && route.model),
-  };
-}
-
-router.get('/models', async (req, res) => {
-  try {
-    // Refresh the synchronous runtime catalog from MongoDB so an update made
-    // by another admin process is visible before the next generation request.
-    const stored = await SysConfig.findOne({ key: 'model_catalog' }).lean();
-    if (stored?.value) setCatalogOverrides(stored.value);
-    res.json({ routes: createModelCatalog().map(modelRouteView) });
-  } catch (error) {
-    res.status(500).json({ message: '读取模型配置失败' });
-  }
-});
-
-router.put('/models', async (req, res) => {
-  try {
-    const currentCatalog = createModelCatalog();
-    const submittedRoutes = Array.isArray(req.body.routes) ? req.body.routes : [];
-    if (!submittedRoutes.length) return res.status(400).json({ message: '请至少提交一条模型线路配置' });
-    const allowedIds = new Set(MODEL_ROUTE_DEFINITIONS.map((route) => route.id));
-    const overrides = {};
-    for (const submitted of submittedRoutes) {
-      const id = String(submitted.id || '');
-      if (!allowedIds.has(id)) return res.status(400).json({ message: `无效线路：${id}` });
-      const current = currentCatalog.find((route) => route.id === id);
-      overrides[id] = {
-        baseUrl: String(submitted.baseUrl ?? current?.baseUrl ?? '').trim(),
-        model: String(submitted.model ?? current?.model ?? '').trim(),
-        apiKey: submitted.apiKey && submitted.apiKey !== '********' ? String(submitted.apiKey).trim() : String(current?.apiKey || ''),
-      };
-    }
-    for (const current of currentCatalog) {
-      if (!overrides[current.id]) overrides[current.id] = { baseUrl: current.baseUrl || '', model: current.model || '', apiKey: current.apiKey || '' };
-    }
-    await SysConfig.findOneAndUpdate({ key: 'model_catalog' }, { value: overrides, updatedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
-    setCatalogOverrides(overrides);
-    res.json({ message: '模型线路配置已保存并即时生效', routes: createModelCatalog().map(modelRouteView) });
-  } catch (error) {
-    res.status(500).json({ message: '保存失败' });
-  }
-});
-
-router.get('/screenplay-generation', async (_req, res, next) => {
-  try { const doc = await SysConfig.findOne({ key: 'screenplay_generation' }); res.json(require('../config/screenplayGeneration').normalizeScreenplayGeneration(doc?.value)); } catch (error) { next(error); }
-});
-router.put('/screenplay-generation', async (req, res, next) => {
-  try { const value = require('../config/screenplayGeneration').normalizeScreenplayGeneration(req.body); await SysConfig.findOneAndUpdate({ key: 'screenplay_generation' }, { value }, { upsert: true }); res.json(value); } catch (error) { next(error); }
-});
-router.get('/image-generation', async (_req, res, next) => {
-  try { const doc = await SysConfig.findOne({ key: 'image_generation' }); res.json(require('../config/imageGeneration').toPublicImageGeneration(doc?.value)); } catch (error) { next(error); }
-});
-router.put('/image-generation', async (req, res, next) => {
-  try {
-    const { normalizeImageGeneration, toPublicImageGeneration } = require('../config/imageGeneration');
-    const { seal } = require('../services/secretBox');
-    const old = normalizeImageGeneration((await SysConfig.findOne({ key: 'image_generation' }))?.value);
-    const value = normalizeImageGeneration(req.body);
-    for (const model of value.models) {
-      if (model.baseUrl && !/^https?:\/\//i.test(model.baseUrl)) return res.status(400).json({ message: '生图接口地址需为 http(s)' });
-      model.apiKey = model.apiKey ? seal(model.apiKey) : (old.models.find(item => item.id === model.id)?.apiKey || '');
-    }
-    await SysConfig.findOneAndUpdate({ key: 'image_generation' }, { value }, { upsert: true });
-    res.json(toPublicImageGeneration(value));
-  } catch (error) { next(error); }
-});
+// 模型线路改为用户自带（桌面端「模型线路」页 / 网页端「我的」），
+// 管理端不再提供代用户配置线路的接口。
+// 生图线路同样并入账号配置，剧本输出预算走 config/screenplayGeneration 的默认常量，
+// 因此这里也不再有 screenplay-generation / image-generation 两组接口。
 module.exports = router;

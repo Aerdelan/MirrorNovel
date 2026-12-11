@@ -7,8 +7,10 @@ const {
   chooseImageModel,
 } = require('../services/imageService');
 const {
-  DEFAULT_IMAGE_GENERATION,
-  normalizeImageGeneration,
+  ACCOUNT_IMAGE_MODEL_ID,
+  IMAGE_MIN_INTERVAL_MS,
+  accountImageConfig,
+  toPublicImageConfig,
 } = require('../config/imageGeneration');
 
 test('image endpoint accepts base URL and full generations URL', () => {
@@ -17,17 +19,29 @@ test('image endpoint accepts base URL and full generations URL', () => {
   assert.equal(imageEndpoint('http://127.0.0.1:8787/v1/images/generations'), 'http://127.0.0.1:8787/v1/images/generations');
 });
 
-test('image config normalizes model values and keeps two independent routes', () => {
-  const config = normalizeImageGeneration({
-    minIntervalMs: 20,
-    models: [{ id: 'image_1', baseUrl: 'http://image.test/v1/', apiKey: 'secret', pointsPerImage: 12.8 }],
+test('image config comes from the account and yields at most one usable route', () => {
+  assert.deepEqual(accountImageConfig({}).models, [], '没填就没有线路');
+  const config = accountImageConfig({
+    imageBaseUrl: 'http://image.test/v1/',
+    imageModel: 'wan2.7-image',
+    imageApiKey: 'secret',
   });
-  assert.equal(config.minIntervalMs, 1000);
-  assert.equal(config.models.length, 2);
+  assert.equal(config.minIntervalMs, IMAGE_MIN_INTERVAL_MS);
+  assert.equal(config.models.length, 1);
   assert.equal(config.models[0].baseUrl, 'http://image.test/v1');
-  assert.equal(config.models[0].pointsPerImage, undefined, 'creative migration does not introduce points pricing');
-  assert.equal(config.models[1].alias, DEFAULT_IMAGE_GENERATION.models[1].alias);
-  assert.equal(chooseImageModel(config, 'image_2').id, 'image_2');
+  assert.equal(config.models[0].id, ACCOUNT_IMAGE_MODEL_ID);
+  assert.equal(config.models[0].pointsPerImage, undefined, '创作迁移不引入按张计费');
+  // 旧项目存的是平台线路 id，落到账号唯一线路而不是报错
+  assert.equal(chooseImageModel(config, 'image_2').id, ACCOUNT_IMAGE_MODEL_ID);
+  assert.equal(chooseImageModel(accountImageConfig({ imageBaseUrl: 'http://x.test', imageModel: 'm' }), 'account'), null);
+});
+
+test('public image config never echoes the key and says what is missing', () => {
+  const view = toPublicImageConfig({ imageBaseUrl: 'https://img.test/v1', imageModel: 'wan', imageApiKey: 'sealed-value' });
+  assert.equal(JSON.stringify(view).includes('sealed-value'), false);
+  assert.equal(view.models[0].apiKeyConfigured, true);
+  assert.equal(view.models[0].configured, true);
+  assert.equal(toPublicImageConfig({}).models[0].configured, false);
 });
 
 test('image generation clamps count and parses URL and base64 responses', async () => {

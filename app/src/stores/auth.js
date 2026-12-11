@@ -29,13 +29,12 @@ function safeRemove(key) {
   }
 }
 
-const PUBLIC_ROUTE_IDS = new Set(['normal_1', 'normal_2', 'advanced_1', 'vip', 'svip'])
-
+// 线路一律由用户自备，客户端不再维护"平台线路"名单。服务端返回的公开视图只含
+// 接口地址、是否已配密钥与尾号提示，绝不含密钥明文。
 function sanitizeUserData(userData) {
   if (!userData || typeof userData !== 'object') return userData
   const { modelConfig, ...publicUser } = userData
-  const routeId = PUBLIC_ROUTE_IDS.has(modelConfig?.routeId) ? modelConfig.routeId : 'normal_1'
-  return { ...publicUser, modelConfig: { routeId } }
+  return publicUser
 }
 
 export const useAuthStore = defineStore('auth', () => {
@@ -97,26 +96,16 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function getModelConfig() {
-    const config = await api.get('/auth/model-config')
-    const routeId = PUBLIC_ROUTE_IDS.has(config?.modelConfig?.routeId) ? config.modelConfig.routeId : 'normal_1'
-    const sourceRoutes = config?.routes || []
-    return {
-      modelConfig: { routeId },
-      routes: sourceRoutes
-        .map(route => route?.id || route?.routeId)
-        .filter(id => PUBLIC_ROUTE_IDS.has(id))
-        .map(id => ({ id })),
-    }
+    const res = await api.get('/auth/model-config')
+    return res?.modelConfig || {}
   }
 
-  async function saveModelConfig(config) {
-    const res = await api.put('/auth/model-config', { routeId: config?.routeId || 'normal_1' })
-    const routeId = PUBLIC_ROUTE_IDS.has(res?.modelConfig?.routeId) ? res.modelConfig.routeId : 'normal_1'
-    if (user.value) {
-      user.value.modelConfig = { routeId }
-      safeSet('user', user.value)
-    }
-    return { message: res?.message || '', modelConfig: { routeId } }
+  async function saveModelConfig(payload) {
+    return api.put('/auth/model-config', payload)
+  }
+
+  async function testModelConfig(payload) {
+    return api.post('/auth/model-config/verify', payload)
   }
 
   async function getUserStats() {
@@ -149,7 +138,7 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     user, token, isLoggedIn,
     login, register, sendCode, getProfile, updateNickname,
-    getModelConfig, saveModelConfig,
+    getModelConfig, saveModelConfig, testModelConfig,
     getUserStats, getInviteInfo,
     checkAnnouncement, dismissAnnouncement,
     logout, setAuth, clearAuth,

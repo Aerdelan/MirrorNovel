@@ -19,6 +19,7 @@ const {
   toPublicModelConfig,
 } = require('../config/modelCatalog');
 const { seal, open } = require('../services/secretBox');
+const { applyImageInput } = require('../config/imageGeneration');
 const { getFriendlyErrorMessage, normalizeBaseUrl } = require('../services/aiService');
 
 /**
@@ -463,6 +464,13 @@ router.put('/model-config', auth, async (req, res) => {
       config.roleRoutes = { ...(req.user.modelConfig?.roleRoutes || {}) };
     }
 
+    // 生图线路独立于文本 provider：换文本线路不该把用户填过的生图配置弄丢。
+    const imageInput = applyImageInput(req.user.modelConfig || {}, req.body, { seal, open });
+    if (imageInput.error) return res.status(400).json({ message: imageInput.error });
+    config.imageBaseUrl = imageInput.modelConfig.imageBaseUrl;
+    config.imageModel = imageInput.modelConfig.imageModel;
+    config.imageApiKey = imageInput.modelConfig.imageApiKey;
+
     // 诊断：记录"谁把配置改成了什么线路来源"，便于排查"配了自定义模型却又走系统线路"
     // （只打 provider 与是否有自备地址，不含密钥）
     console.log(`[配置] ${req.user.email || req.user._id} 模型配置：${req.user.modelConfig?.provider || '空'} -> ${config.provider}${config.cloudBaseUrl ? ' (' + config.cloudBaseUrl + ')' : ''}`);
@@ -471,6 +479,23 @@ router.put('/model-config', auth, async (req, res) => {
     res.json({ message: '模型配置已保存', modelConfig: toPublicModelConfig(config) });
   } catch (error) {
     res.status(500).json({ message: '保存配置失败' });
+  }
+});
+
+/**
+ * 只更新生图线路。桌面端「模型线路」是本机配置、不落库，若让它走
+ * PUT /model-config 整份覆盖，会顺手把账号的文本 provider 改成 cloud。
+ */
+router.put('/image-config', auth, async (req, res) => {
+  try {
+    const applied = applyImageInput(req.user.modelConfig || {}, req.body || {}, { seal, open });
+    if (applied.error) return res.status(400).json({ message: applied.error });
+    const { imageBaseUrl, imageModel, imageApiKey } = applied.modelConfig;
+    req.user.modelConfig = { ...(req.user.modelConfig || {}), imageBaseUrl, imageModel, imageApiKey };
+    await req.user.save();
+    res.json({ message: '生图线路已保存', modelConfig: toPublicModelConfig(req.user.modelConfig) });
+  } catch (error) {
+    res.status(500).json({ message: '保存生图线路失败' });
   }
 });
 

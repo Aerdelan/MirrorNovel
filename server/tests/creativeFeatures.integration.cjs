@@ -50,6 +50,7 @@ test.before(async () => {
   app.use('/api/writing-feedback', require('../routes/writingFeedback'));
   app.use('/api/writing-preferences', require('../routes/writingPreferences'));
   app.use('/api/admin', require('../routes/admin'));
+  app.use('/api/auth', require('../routes/auth'));
   app.use((error, _req, res, _next) => res.status(500).json({ message: error.message }));
   server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
   process.env.PORT = String(server.address().port); base = `http://127.0.0.1:${server.address().port}`;
@@ -195,22 +196,60 @@ test('creative leases and active task keys reject concurrent writers and release
   assert.equal(next.status, 'running'); await pauseTask(next._id);
 });
 
-test('image credentials stay encrypted and only administrators can change creative configuration', async () => {
-  const SysConfig = require('../models/SysConfig');
-  const { isSealed } = require('../services/secretBox');
+test('image routes live on the account: keys stay sealed, survive text switches and never cross hosts', async () => {
+  const { isSealed, open } = require('../services/secretBox');
   const { chooseImageModel } = require('../services/imageService');
-  assert.equal((await request('/api/admin/image-generation')).response.status, 403);
-  await User.updateOne({ _id: users[1]._id }, { $set: { role: 'admin' } });
-  const config = { models: [{ id: 'image_1', baseUrl: 'https://image.example.test/v1', model: 'mock-image', apiKey: 'fake-image-secret' }] };
-  const saved = await request('/api/admin/image-generation', { method: 'PUT', user: 1, body: config });
+  const { accountImageConfig } = require('../config/imageGeneration');
+  const stored = async () => (await User.findById(users[0]._id).lean()).modelConfig;
+
+  const saved = await request('/api/auth/image-config', {
+    method: 'PUT',
+    body: { imageBaseUrl: 'https://image.example.test/v1/', imageModel: 'mock-image', imageApiKey: 'fake-image-secret' },
+  });
   assert.equal(saved.response.status, 200);
   assert.equal(JSON.stringify(saved.data).includes('fake-image-secret'), false);
-  const stored = (await SysConfig.findOne({ key: 'image_generation' })).value;
-  assert.equal(isSealed(stored.models[0].apiKey), true);
-  assert.equal(chooseImageModel(stored, 'image_1').apiKey, 'fake-image-secret');
-  const retained = await request('/api/admin/image-generation', { method: 'PUT', user: 1, body: { models: [{ ...config.models[0], apiKey: '' }] } });
-  assert.equal(retained.response.status, 200);
-  assert.equal(chooseImageModel((await SysConfig.findOne({ key: 'image_generation' })).value, 'image_1').apiKey, 'fake-image-secret');
+  assert.equal(saved.data.modelConfig.image.models[0].baseUrl, 'https://image.example.test/v1');
+  assert.equal(saved.data.modelConfig.image.models[0].apiKeyConfigured, true);
+  const first = await stored();
+  assert.equal(isSealed(first.imageApiKey), true);
+  // 老项目里存的是平台线路 id，落到账号唯一线路上而不是报错
+  assert.equal(chooseImageModel(accountImageConfig(first), 'image_1').apiKey, 'fake-image-secret');
+  assert.equal(accountImageConfig(first).models[0].id, 'account');
+
+  // 提交空密钥表示"保持原密钥"，不是清空
+  await request('/api/auth/image-config', { method: 'PUT', body: { imageBaseUrl: 'https://image.example.test/v1', imageModel: 'mock-image', imageApiKey: '' } });
+  assert.equal(open((await stored()).imageApiKey), 'fake-image-secret');
+
+  // 换文本线路不能把生图配置弄丢；跨域名也绝不把文本密钥捎带给生图主机
+  const textSwitch = await request('/api/auth/model-config', {
+    method: 'PUT',
+    body: { provider: 'cloud', cloudBaseUrl: 'https://text.example.test/v1', cloudApiKey: 'fake-text-secret', cloudWritingModel: 'mock-write' },
+  });
+  assert.equal(textSwitch.response.status, 200);
+  const afterSwitch = await stored();
+  assert.equal(afterSwitch.imageBaseUrl, 'https://image.example.test/v1');
+  assert.equal(chooseImageModel(accountImageConfig(afterSwitch), 'account').apiKey, 'fake-image-secret');
+  assert.equal(chooseImageModel(accountImageConfig(afterSwitch), 'account').model, 'mock-image');
+
+  // 清掉地址就连带丢掉密钥，库里不留没有归属主机的钥匙
+  const cleared = await request('/api/auth/image-config', { method: 'PUT', body: { imageBaseUrl: '', imageModel: '' } });
+  assert.equal(cleared.response.status, 200);
+  assert.equal(accountImageConfig(await stored()).models.length, 0);
+  assert.equal((await stored()).imageApiKey, '');
+  assert.equal((await request('/api/auth/image-config', { method: 'PUT', body: { imageBaseUrl: 'image.example.test' } })).response.status, 400);
+
+  // 没有单独填生图密钥、且与文本接口同域名时，沿用账号里的文本密钥
+  await request('/api/auth/image-config', { method: 'PUT', body: { imageBaseUrl: 'https://text.example.test/v1', imageModel: 'mock-image' } });
+  assert.equal((await stored()).imageApiKey, '');
+  assert.equal(chooseImageModel(accountImageConfig(await stored()), 'account').apiKey, 'fake-text-secret');
+});
+
+test('platform no longer exposes managed image or screenplay budget endpoints', async () => {
+  await User.updateOne({ _id: users[1]._id }, { $set: { role: 'admin' } });
+  for (const path of ['/api/admin/image-generation', '/api/admin/screenplay-generation']) {
+    assert.equal((await request(path, { user: 1 })).response.status, 404);
+    assert.equal((await request(path, { method: 'PUT', user: 1, body: {} })).response.status, 404);
+  }
   await User.updateOne({ _id: users[1]._id }, { $set: { role: 'user' } });
 });
 

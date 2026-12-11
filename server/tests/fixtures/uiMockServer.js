@@ -256,16 +256,6 @@ app.get('/api/admin/users/:id/invited-users', (req, res) => res.json([user]));
 app.put('/api/admin/users/:id', (req, res) => res.json({ ok: true }));
 app.post('/api/admin/users/:id/group-reward', (req, res) => res.json({ ok: true }));
 app.get('/api/admin/novels', (req, res) => res.json({ novels }));
-app.get('/api/admin/models', (req, res) => res.json({
-  routes: routeAliases.map((route) => ({
-    ...route,
-    baseUrl: 'https://provider.example/v1',
-    model: route.id === 'vip' ? 'provider-vip-model' : route.id === 'svip' ? 'provider-svip-model' : 'provider-standard-model',
-    apiKeyConfigured: true,
-    configured: true,
-  })),
-}));
-app.put('/api/admin/models', (req, res) => res.json({ message: '模型线路配置已保存并即时生效', routes: req.body?.routes || [] }));
 app.post('/api/admin/restart', (req, res) => res.json({ ok: true }));
 app.get('/api/admin/templates', (req, res) => res.json({ templates: [{ name: '旧城追查', keywords: ['旧城', '失踪', '匿名信'], contextPrompt: '强调物证、关系压力和城市空间。' }] }));
 app.put('/api/admin/templates', (req, res) => res.json({ ok: true }));

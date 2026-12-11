@@ -92,10 +92,10 @@
      <label class="checkbox-row"><input type="checkbox" v-model="form.imageGeneration.transitionBoards" :disabled="!form.imageGeneration.enabled" /> <span>生成每个转场场景站位图</span></label>
     </div>
     <div v-if="form.imageGeneration.enabled" class="image-model-row">
-     <label for="image-model">生图模型</label>
-     <select id="image-model" v-model="form.imageGeneration.modelId" class="input">
-      <option v-for="model in imageModels" :key="model.id" :value="model.id">{{ model.alias }}{{ model.configured ? '' : '（未配置）' }}</option>
-     </select>
+     <label>生图线路</label>
+     <span class="field-hint">
+      {{ imageModels[0]?.configured ? `沿用账号自备线路：${imageModels[0].model || '未填模型名'}` : `账号里还没有可用的生图线路，去「${imageConfigEntry}」填写接口地址、模型名与密钥` }}
+     </span>
     </div>
     <p class="field-hint">系统会根据人物规模、交付方式和场景需要自动选择尺寸与数量（每次 1-4 张），请求严格串行。</p>
    </section>
@@ -345,7 +345,9 @@ const form = ref({ sourceType: 'adaptation', productionTarget: 'video', sourceNo
 const personas = ref([])
 const screenplayPersonas = computed(() => personas.value.filter((persona) => !persona.scope || persona.scope === 'all' || persona.scope === 'screenplay'))
 function useReferencePersona(persona) { if (!personas.value.some(value => value._id === persona._id)) personas.value.push(persona); form.value.personaId = persona._id }
-const imageModels = ref([{ id: 'image_1', alias: '生图模型一', configured: false }, { id: 'image_2', alias: '生图模型二', configured: false }])
+const imageModels = ref([{ id: 'account', alias: '账号自备生图线路', model: '', configured: false }])
+// 生图线路的填写入口跟着壳子走：桌面端在「模型线路」页，网页端在「我的 → 模型配置」
+const imageConfigEntry = (typeof window !== 'undefined' && window.mnDesktop?.isDesktop) ? '模型线路' : '我的 → 模型配置'
 const novels = ref([]), projects = ref([]), activeProject = ref(null), creating = ref(false), developing = ref(false), developingStartedAt = ref(0), developingElapsedSeconds = ref(0), developProgress = ref(''), generatingEpisode = ref(0), generatingStartedAt = ref(0), generatingElapsedSeconds = ref(0), autoGenerating = ref(false), autoGenerateProgress = ref(''), exporting = ref(false), exportMenuOpen = ref(false), bibleCollapsed = ref(false), episodesCollapsed = ref(false), collapsedEpisodes = ref(new Set()), error = ref('')
 const batchTask = ref(null), batchCancelling = ref(false), batchMode = ref('generate'), notice = ref(''), retryingAsset = ref(-1)
 const editingScene = ref(null)

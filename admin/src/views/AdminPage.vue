@@ -42,18 +42,6 @@
    <p v-if="message" :class="{ error: errorMessage }">{{ message }}</p>
   </section>
 
-  <section v-else-if="activeTab === 'models'">
-   <div class="section-head"><h2>模型线路</h2><button :disabled="saving" @click="saveModels">{{ saving ? '保存中...' : '保存配置' }}</button></div>
-   <div v-for="route in routes" :key="route.id" class="route-row">
-    <h3>{{ route.alias }}</h3>
-    <label>接口地址<input v-model.trim="route.baseUrl" :disabled="saving" class="input" /></label>
-    <label>模型名称<input v-model.trim="route.model" :disabled="saving" class="input" /></label>
-    <label>API Key<input v-model.trim="route.apiKey" :disabled="saving" class="input" :placeholder="route.apiKeyConfigured ? '已配置，留空则保持不变' : '请输入 API Key'" /></label>
-   </div>
-   <CreativeConfig />
-   <p v-if="message" :class="{ error: errorMessage }">{{ message }}</p>
-  </section>
-
   <section v-else-if="activeTab === 'usage'" class="usage-section">
    <div class="section-head">
     <h2>Token 用量归因</h2>
@@ -153,15 +141,12 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import SidebarLayout from '../components/SidebarLayout.vue'
 import api from '../api'
-import CreativeConfig from '../components/CreativeConfig.vue'
 
 const route = useRoute()
 const activeTab = computed(() => route.path.slice(1) || 'dashboard')
 const dashboard = ref({ totalUsers: 0, totalNovels: 0, completedNovels: 0, generatingNovels: 0 })
 const users = ref([])
 const keyword = ref('')
-const routes = ref([])
-const saving = ref(false)
 const updatingUserId = ref('')
 const message = ref('')
 const errorMessage = ref(false)
@@ -215,7 +200,6 @@ async function toggleUser(user) {
   errorMessage.value = true
  } finally { updatingUserId.value = '' }
 }
-async function loadModels() { routes.value = (await api.get('/admin/models')).data.routes || [] }
 
 // ====== 用量分析：角色归因 + 单本作品排行 ======
 const usageLimit = ref(10)
@@ -270,16 +254,9 @@ async function loadUsage() {
   errorMessage.value = true
  } finally { usageLoading.value = false }
 }
-async function saveModels() {
- saving.value = true; message.value = ''
- try { const response = await api.put('/admin/models', { routes: routes.value }); routes.value = response.data.routes || routes.value; message.value = response.data.message; errorMessage.value = false }
- catch (error) { message.value = error.response?.data?.message || error.message; errorMessage.value = true }
- finally { saving.value = false }
-}
 async function loadCurrent() {
  if (activeTab.value === 'dashboard') await loadDashboard()
  if (activeTab.value === 'users') await loadUsers()
- if (activeTab.value === 'models') await loadModels()
  if (activeTab.value === 'usage') await loadUsage()
 }
 watch(activeTab, loadCurrent)
@@ -288,10 +265,10 @@ onMounted(loadCurrent)
 
 <style scoped>
 .grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
-.card,.route-row { background:#fff; border:1px solid #dce3df; padding:18px; border-radius:6px; }
+.card { background:#fff; border:1px solid #dce3df; padding:18px; border-radius:6px; }
 .card strong { display:block; font-size:28px; }.card span { color:#66736c; font-size:13px; }
 .table-wrap { overflow:auto; margin-top:14px; background:#fff; border:1px solid #dce3df; }.table-wrap table { width:100%; border-collapse:collapse; }.table-wrap th,.table-wrap td { padding:10px; border-bottom:1px solid #edf0ee; text-align:left; }
-.section-head { display:flex; justify-content:space-between; align-items:center; }.route-row { margin-top:12px; }.route-row h3 { margin:0 0 12px; }.route-row label { display:block; margin-top:10px; font-size:13px; }.input { display:block; width:100%; box-sizing:border-box; margin-top:5px; padding:8px; border:1px solid #bcc9c1; border-radius:4px; } button { padding:8px 12px; border:1px solid #63836f; border-radius:4px; background:#fff; cursor:pointer; } button:disabled, .input:disabled { opacity:0.55; cursor:not-allowed; }.error { color:#b42318; }.empty { color:#66736c; }
+.section-head { display:flex; justify-content:space-between; align-items:center; }.input { display:block; width:100%; box-sizing:border-box; margin-top:5px; padding:8px; border:1px solid #bcc9c1; border-radius:4px; } button { padding:8px 12px; border:1px solid #63836f; border-radius:4px; background:#fff; cursor:pointer; } button:disabled, .input:disabled { opacity:0.55; cursor:not-allowed; }.error { color:#b42318; }.empty { color:#66736c; }
 @media (max-width:760px) { .grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .users-toolbar { display:flex; align-items:center; gap:12px; }.users-toolbar .input { width:280px; margin-top:0; }.users-total { color:#66736c; font-size:13px; }
 .badge-ok { color:#1a7f37; }.badge-disabled { color:#b42318; font-weight:600; }

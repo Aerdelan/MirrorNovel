@@ -133,6 +133,32 @@
 
       <p v-if="message" class="msg" :class="{ error: messageIsError }">{{ message }}</p>
     </section>
+
+    <!-- 生图线路：剧本项目的头像、关系图、场景站位图用，加密存进账号 -->
+    <section class="panel">
+      <div class="panel-head"><h2>{{ $t('desktop.models.imageTitle') }}</h2></div>
+      <p class="panel-desc">{{ $t('desktop.models.imageDesc') }}</p>
+      <label class="field">
+        <span class="label">{{ $t('desktop.models.imageUrl') }}</span>
+        <input v-model.trim="imageForm.baseUrl" class="input" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false" />
+      </label>
+      <label class="field">
+        <span class="label">{{ $t('desktop.models.imageModel') }}</span>
+        <input v-model.trim="imageForm.model" class="input" :placeholder="$t('desktop.models.imageModelPlaceholder')" spellcheck="false" />
+      </label>
+      <label class="field">
+        <span class="label">{{ $t('desktop.models.imageKey') }}</span>
+        <input v-model.trim="imageForm.apiKey" class="input" type="password" :placeholder="imageKeyConfigured ? $t('desktop.models.imageKeyKeep') : $t('desktop.models.imageKeyHint')" autocomplete="new-password" />
+      </label>
+      <div class="actions">
+        <button class="btn btn-primary" :disabled="imageSaving" @click="saveImageRoute">
+          {{ imageSaving ? $t('desktop.models.imageSaving') : $t('desktop.models.imageSave') }}
+        </button>
+        <span v-if="imageReady" class="dirty-hint">{{ $t('desktop.models.imageReady') }}</span>
+      </div>
+      <p class="hint">{{ $t('desktop.models.imageHint') }}</p>
+      <p v-if="imageMessage" class="msg" :class="{ error: imageMessageIsError }">{{ imageMessage }}</p>
+    </section>
   </div>
 </template>
 
@@ -173,6 +199,12 @@ const message = ref('')
 const messageIsError = ref(false)
 const dirty = ref(false)
 const accountConfig = ref(null)
+const imageForm = reactive({ baseUrl: '', model: '', apiKey: '' })
+const imageKeyConfigured = ref(false)
+const imageReady = ref(false)
+const imageSaving = ref(false)
+const imageMessage = ref('')
+const imageMessageIsError = ref(false)
 let configLoaded = false
 
 const sourceLabel = computed(() => {
@@ -215,6 +247,14 @@ async function loadAccountConfig() {
   try {
     const response = await api.get('/auth/model-config')
     const config = response.data?.modelConfig
+    // 生图线路与文本 provider 无关，账号里填过就回填，哪怕文本还停在系统线路上
+    const image = config?.image?.models?.[0]
+    if (image) {
+      imageForm.baseUrl = image.baseUrl || ''
+      imageForm.model = image.model || ''
+      imageKeyConfigured.value = Boolean(image.apiKeyConfigured)
+      imageReady.value = Boolean(image.configured)
+    }
     if (config?.provider !== 'cloud') return
     accountConfig.value = config
     // 本机还没配置时，用账号里的那份生成一条线路，省去用户重新填写
@@ -230,6 +270,30 @@ async function loadAccountConfig() {
       propsForm.defaultRouteId = route.id
     }
   } catch { /* 未登录或接口异常时不影响本机配置使用 */ }
+}
+
+/** 生图线路只写账号，不碰本机的文本线路，也不走整份 model-config 覆盖 */
+async function saveImageRoute() {
+  imageMessage.value = ''
+  imageSaving.value = true
+  try {
+    const response = await api.put('/auth/image-config', {
+      imageBaseUrl: imageForm.baseUrl,
+      imageModel: imageForm.model,
+      imageApiKey: imageForm.apiKey,
+    })
+    const image = response.data?.modelConfig?.image?.models?.[0] || {}
+    imageReady.value = Boolean(image.configured)
+    imageKeyConfigured.value = Boolean(image.apiKeyConfigured)
+    imageForm.apiKey = ''
+    imageMessageIsError.value = false
+    imageMessage.value = ' ' + $t('desktop.models.imageSaved')
+  } catch (error) {
+    imageMessageIsError.value = true
+    imageMessage.value = ' ' + (error.response?.data?.message || error.message)
+  } finally {
+    imageSaving.value = false
+  }
 }
 
 function addRoute() {
