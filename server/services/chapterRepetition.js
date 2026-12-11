@@ -330,39 +330,40 @@ ${match.excerpt.slice(0, 1800)}`;
     return { content: revised, report: { repaired: true, sourceChapter: match.chapterNumber, matchedChars: match.matchedChars, attempts: attempt } };
   }
   // 定点修订两轮仍失败：复读多源于上文语境污染（衔接段被旧章带偏）。
-  // 把重写起点往前扩最多 1600 字（落在段落边界），带更长前文整体重写一轮；
-  // 这轮也失败才判定修订失败。保留硬边界（扩围后仍 >5200 字不尝试），防止失控。
+  // 扩围重试：把更早的前文（再往前最多 1600 字，段落边界）作为额外语境喂给模型，
+  // 但替换对象仍是原重复段（tail），输出长度仍对齐 tail——语境更完整，
+  // 章节字数不会越修越长。这轮也失败才判定修订失败。
   if (start > minRewriteStart && failure) {
     const widenedStart = Math.max(minRewriteStart,
       original.lastIndexOf('\n', Math.max(minRewriteStart, start - 1600) - 1) + 1);
-    const wideTail = original.slice(widenedStart);
-    if (widenedStart < start && wideTail.length <= 5200) {
-      const widePrefix = original.slice(0, widenedStart);
+    if (widenedStart < start) {
+      const widerContext = original.slice(widenedStart, start);
       diagnostics.attempts += 1;
-      onStatus?.(`定点修订未通过（${describeRepairFailure(failure)}），扩大重写范围（前推 ${start - widenedStart} 字）再试...`);
-      const widePrompt = `本章后段与已经发表的章节重复，此前小范围修订未成功。请重写下方“待修订正文”，输出替换它的完整正文。
+      onStatus?.(`定点修订未通过（${describeRepairFailure(failure)}），携带更早的前文语境再试...`);
+      const widePrompt = `本章结尾与已经发表的章节重复，此前小范围修订未成功。请重写下方“待修订结尾”，输出替换它的正文。
 保留本章已经成立的人物、事实、线索、视角、声线和因果，不新增无依据的事件或设定。
-从段落起点连贯叙述，删除与旧章重复的重演与总结套话；不能只替换人名、标点或同义词。
-篇幅约${wideTail.length}字，不输出标题、解释或前部正文。
+依据本章实际进展重新组织结尾，删除旧章的重演和总结套话；不能只替换人名、标点或同义词。
+保留必要信息和自然衔接，篇幅约${tail.length}字，不输出标题、解释或前部正文。
 ${feedbackBlock(failure)}
-【本章前部（固定正文，只供衔接，禁止输出）】
-${widePrefix.slice(-1200) || '（无）'}
-【待修订正文】
-${wideTail}
+【更早的前文（仅供理解本章语境，禁止输出）】
+${widerContext.slice(-1400)}
+【本章前部末段（固定正文，只供衔接，禁止输出）】
+${prefix.slice(-1200) || '（无）'}
+【待修订结尾】
+${tail}
 【检测到的旧章重复片段（禁止复用）】
 ${match.excerpt.slice(0, 1800)}`;
       let wideResult;
       try {
-        wideResult = await generate(widePrompt, wideTail.length);
+        wideResult = await generate(widePrompt, tail.length);
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError') throw error;
         diagnostics.lastFailure = { reason: 'generate_failed', message: String(error?.message || error) };
       }
       if (wideResult && !signal?.aborted) {
         const replacement = String(wideResult?.content || '').trim();
-        const wideMin = Math.max(60, Math.floor(wideTail.length * 0.4));
-        if (wideResult?.finishReason !== 'length' && replacement.length >= wideMin) {
-          const revised = widePrefix + replacement;
+        if (wideResult?.finishReason !== 'length' && replacement.length >= minChars && replacement.length <= maxChars) {
+          const revised = prefix + replacement;
           try {
             assertDistinctEnding(revised, chapters, chapterNumber, minRewriteStart, focusChapterNumbers);
             return { content: revised, report: { repaired: true, widened: true, sourceChapter: match.chapterNumber, matchedChars: match.matchedChars, attempts: diagnostics.attempts } };
@@ -370,7 +371,7 @@ ${match.excerpt.slice(0, 1800)}`;
         } else {
           diagnostics.lastFailure = wideResult?.finishReason === 'length'
             ? { reason: 'truncated', outputChars: replacement.length }
-            : { reason: 'too_short', outputChars: replacement.length };
+            : { reason: replacement.length < minChars ? 'too_short' : 'too_long', outputChars: replacement.length };
         }
       }
     }

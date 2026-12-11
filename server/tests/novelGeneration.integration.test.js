@@ -2103,7 +2103,7 @@ test('新书整本：字数提前达到时仍执行后续计划章节，并为�
   assert.ok(novel.currentWordCount > novel.targetWordCount);
   const chapterCalls = state.aiCalls.filter((call) => call.kind === 'chapter');
   assert.equal(chapterCalls.length, 3);
-  assert.ok(chapterCalls.every((call) => call.maxTokens >= 2200 && call.maxTokens < 16384));
+  assert.ok(chapterCalls.every((call) => call.maxTokens >= 1400 && call.maxTokens < 16384));
   assert.match(chapterCalls[2].userPrompt, /即使总字数已经达到目标，也必须完成本章计划/);
 });
 

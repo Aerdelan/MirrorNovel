@@ -1287,7 +1287,10 @@ function getChapterOutputTokenLimit(wordTarget) {
   // 大章（如每章 1 万+ 字的长篇悬疑）需要按比例抬高的输出预算，否则正文
   // 会在中途被 max_tokens 截断；24000 token 约对应 1.7 万字，覆盖上限。
   const target = Math.max(1, Number(wordTarget) || 1800);
-  return Math.max(2200, Math.min(24000, Math.ceil(target * 1.35)));
+  // 下限跟随比例（不再固定 2200）：旧下限对 1100-1200 字的小章节给了约 2 倍的
+  // 输出空间，模型写满预算不收尾时，单章就能超字数 2-3 倍。收紧后预算仍然
+  // 覆盖 1.35 倍 token 余量，只是不再额外放水。
+  return Math.max(1400, Math.min(24000, Math.ceil(target * 1.35)));
 }
 
 function openStoryHooks(ledger, throughChapter) {

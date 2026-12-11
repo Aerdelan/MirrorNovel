@@ -180,10 +180,11 @@ test('fallback plan and output budget honor a per-chapter word target for long-f
   assert.ok(overridden.chapters.every((chapter) => chapter.wordTarget === 5000));
 
   // 输出 token 上限按每章字数放大：1 万字章节约 1.35 万 token，
-  // 不会被旧的 7600 上限截断；小章节仍保持旧上限。
+  // 不会被旧的 7600 上限截断；小章节按同比例收紧（旧固定 2200 下限给
+  // 1100-1200 字小章留了约 2 倍超标空间，模型写满预算即超字数）。
   assert.equal(getChapterOutputTokenLimit(10000), 13500);
   assert.equal(getChapterOutputTokenLimit(3000), 4051);
-  assert.equal(getChapterOutputTokenLimit(1200), 2200);
+  assert.equal(getChapterOutputTokenLimit(1200), 1620);
   assert.equal(getChapterOutputTokenLimit(999999), 24000);
 
   // 自适应字数分配尊重大章计划的尺度：10 章每章 1 万字的计划，
