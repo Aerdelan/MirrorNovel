@@ -3507,7 +3507,9 @@ ${buildChapterTail({
       const resumable = isAbort || streamError?.resumable === true;
       await settleGenerationRun(generationRun, resumable ? 'paused' : 'failed', {
         phase: isAbort ? 'paused' : streamError?.code === 'ENDING_HOOKS_UNRESOLVED' ? 'ending_review'
-          : streamError?.code === 'CHAPTER_PROGRESS_BLOCKED' ? 'chapter_progress_review' : (resumable ? 'stream_interrupted' : 'failed'),
+          : streamError?.code === 'CHAPTER_PROGRESS_BLOCKED' ? 'chapter_progress_review'
+          : ['CHAPTER_ENDING_REPEATED', 'CHAPTER_OPENING_REPEATED'].includes(streamError?.code) ? 'repetition_repair'
+          : (resumable ? 'stream_interrupted' : 'failed'),
         error: resumable ? null : { message: streamError?.message || 'Generation failed' },
         lastCommittedChapter: getHighestChapterNumber(novel),
       });
@@ -4037,7 +4039,9 @@ ${buildChapterTail({
       const resumable = isAbort || streamError?.resumable === true;
       await settleGenerationRun(generationRun, resumable ? 'paused' : 'failed', {
         phase: isAbort ? 'paused' : streamError?.code === 'ENDING_HOOKS_UNRESOLVED' ? 'ending_review'
-          : streamError?.code === 'CHAPTER_PROGRESS_BLOCKED' ? 'chapter_progress_review' : (resumable ? 'stream_interrupted' : 'failed'),
+          : streamError?.code === 'CHAPTER_PROGRESS_BLOCKED' ? 'chapter_progress_review'
+          : ['CHAPTER_ENDING_REPEATED', 'CHAPTER_OPENING_REPEATED'].includes(streamError?.code) ? 'repetition_repair'
+          : (resumable ? 'stream_interrupted' : 'failed'),
         error: resumable ? null : { message: streamError?.message || 'Generation failed' },
         lastCommittedChapter: getHighestChapterNumber(novel),
       });
