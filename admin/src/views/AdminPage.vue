@@ -246,6 +246,7 @@ async function loadUsage() {
   usage.value = {
    totals: { ...emptyUsagePayload().totals, ...(response.data.totals || {}) },
    byRole: response.data.byRole || [],
+   byTask: response.data.byTask || [],
    topNovels: response.data.topNovels || [],
   }
   errorMessage.value = false
