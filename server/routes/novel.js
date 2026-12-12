@@ -505,6 +505,14 @@ function isAbortError(error) {
   return error?.name === 'AbortError' || /abort|取消|中断/i.test(String(error?.message || ''));
 }
 
+// SSE 心跳必须用 data 事件，不能用注释行：前端解析器会丢弃注释行，而前端的
+// 空闲超时只在"收到事件"时刷新——记忆整理/规划/研究等阶段只有注释心跳时，
+// 会被前端判为 180 秒无事件而主动断开，后端随即 AbortError 并暂停（长书连续
+// 触发"点继续 → 0 字卡住 → 自动暂停"）。heartbeat 类型前端不做业务处理。
+function writeSseHeartbeat(res) {
+  try { res.write(`data: ${JSON.stringify({ type: 'heartbeat' })}\n\n`); } catch {}
+}
+
 async function emitGenerationJobEvent(run, type, payload = {}) {
   if (!run?.job && !run?.jobId) return;
   try {
@@ -1686,7 +1694,7 @@ async function reconcileHistoricalHooks({ req, res, novel, chapterNumber, signal
     .slice(0, limit);
   if (!candidates.length) return;
   try { res.write(`data: ${JSON.stringify({ type: 'status', message: `正在从已保存章节核对 ${candidates.length} 条伏笔的回收证据...` })}\n\n`); } catch {}
-  const heartbeat = setInterval(() => { try { res.write(': hook-history-heartbeat\n\n'); } catch {} }, 10000);
+  const heartbeat = setInterval(() => writeSseHeartbeat(res), 10000);
   heartbeat.unref?.();
   try {
     for (let index = 0; index < candidates.length; index += 12) {
@@ -2266,7 +2274,7 @@ async function refreshSemanticMemory({ req, res, novel, signal, throughChapter =
     catch (error) { persistenceError = error; memoryDirty = true; throw error; }
   };
   const heartbeat = setInterval(() => {
-    if (!res.writableEnded && !res.destroyed) { try { res.write(': memory-heartbeat\n\n'); } catch {} }
+    if (!res.writableEnded && !res.destroyed) writeSseHeartbeat(res);
   }, 10000);
   heartbeat.unref?.();
   try {
@@ -2397,7 +2405,7 @@ async function prepareDetailedChapterPlan({ req, res, novel, planData, ch, total
   if (!missing.length) return true;
   try { res.write(`data: ${JSON.stringify({ type: 'status', message: `正在细化第${missing[0]}-${missing.at(-1)}章的具体剧情计划...` })}\n\n`); } catch {}
   const heartbeat = setInterval(() => {
-    if (!res.writableEnded && !res.destroyed) { try { res.write(': planning-heartbeat\n\n'); } catch {} }
+    if (!res.writableEnded && !res.destroyed) writeSseHeartbeat(res);
   }, 10000);
   heartbeat.unref?.();
   try {
@@ -3051,7 +3059,7 @@ ${tmpl.dynamicPrompt}
       res.write(`data: ${JSON.stringify({ type: 'research_status', state: 'start' })}\n\n`);
       let researchHb = null;
       try {
-        researchHb = setInterval(() => { try { res.write(': research-heartbeat\n\n'); } catch { clearInterval(researchHb); } }, 2000);
+        researchHb = setInterval(() => { try { writeSseHeartbeat(res); } catch { clearInterval(researchHb); } }, 2000);
         const research = await gatherResearch({
           type: type.name,
           protagonistName,
@@ -3085,7 +3093,7 @@ ${tmpl.dynamicPrompt}
       const outlinePrompt = buildOutlinePrompt(novelTypeId, protagonistName, worldSetting, targetWordCount, persona, chapterWordTarget, type, researchBlock, targetChapterCount);
       try {
         outlineHb = setInterval(() => {
-          try { res.write(': outline-heartbeat\n\n'); } catch { clearInterval(outlineHb); }
+          try { writeSseHeartbeat(res); } catch { clearInterval(outlineHb); }
         }, 10000);
         const ac = new AbortController();
         // 外层阶段死线必须是“轮数 × 单轮超时”的量级：以前写死 900 秒，
@@ -3159,7 +3167,7 @@ ${tmpl.dynamicPrompt}
           planController.abort();
         }, planTimeoutMs);
         const heartbeat = setInterval(() => {
-          try { res.write(': heartbeat\n\n'); } catch { clearInterval(heartbeat); }
+          try { writeSseHeartbeat(res); } catch { clearInterval(heartbeat); }
         }, 10000);
 
         const planResult = await streamGenerate(
@@ -3387,7 +3395,7 @@ ${tmpl.dynamicPrompt}
           }
 
           // 每章开始前发心跳，保持 SSE 连接不超时
-          try { res.write(': chapter-heartbeat\n\n'); } catch {}
+          try { writeSseHeartbeat(res); } catch {}
 
           const currentTotal = getCompletedWordCount(novel);
           const contract = buildChapterContract({
@@ -5950,7 +5958,7 @@ router.post('/editorial-stream', auth, async (req, res) => {
 
     // 心跳
     const heartbeat = setInterval(() => {
-      try { res.write(': editorial-heartbeat\n\n'); } catch { clearInterval(heartbeat); }
+      try { writeSseHeartbeat(res); } catch { clearInterval(heartbeat); }
     }, 10000);
 
     let finalContent = '';

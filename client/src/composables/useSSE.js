@@ -102,6 +102,10 @@ export function useSSE() {
     })
 
     req.onprogress = () => {
+      // 任何字节到达都算连接活跃：SSE 注释心跳（如后端记忆整理阶段的
+      // ": memory-heartbeat"）不会触发 onEvent，只靠事件保活会把这类
+      // "有数据但无事件"的长耗时阶段误判为空闲并主动断开。
+      keepAlive()
       parser.push(req.responseText.substring(lastIndex))
       lastIndex = req.responseText.length
     }

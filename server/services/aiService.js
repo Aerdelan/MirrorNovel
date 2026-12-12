@@ -1263,7 +1263,11 @@ async function streamGenerate(systemPrompt, userPrompt, onChunk, signal, apiConf
         try { parsed = JSON.parse(data); } catch { malformedStreamFrames += 1; return; }
         const content = isOllama ? parsed.message?.content || '' : parsed.choices?.[0]?.delta?.content || '';
         if (content) { fullContent += content; if (onChunk) onChunk(content); }
-        const reasoning = !isOllama && parsed.choices?.[0]?.delta?.reasoning_content || '';
+        // 思考字段兼容：DeepSeek/智谱等用 reasoning_content，AMD RADEON 等平台用
+        // reasoning。只认前者会让这类线路的思考完全"不可见"——reasoningChars 恒为 0，
+        // "思考耗尽预算 → 自动收紧思考"的止血机制因此失效，空输出重试全部失败。
+        const delta = isOllama ? null : parsed.choices?.[0]?.delta;
+        const reasoning = (delta?.reasoning_content || delta?.reasoning || '');
         if (reasoning) {
           reasoningChars += reasoning.length;
           reasoningTokenEstimate += countTokens(reasoning);
