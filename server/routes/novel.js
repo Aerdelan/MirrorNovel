@@ -2409,23 +2409,41 @@ async function prepareDetailedChapterPlan({ req, res, novel, planData, ch, total
   }, 10000);
   heartbeat.unref?.();
   try {
-    await ensureDetailedLongFormPlan({
-      novel, planData, chapterNumber: ch, totalChapters: totalPlannedChapters,
-      draft: resumeDraftFor(generationRun, ch),
-      requestPlan: (prompt) => streamGenerate(
-        '你是一位专业的小说章节规划师。你只负责细化已确认蓝图下的后续章节，不改变原有故事方向。',
-        prompt, null, signal, resolveApiConfig(req.userModelConfig, 'reasoning'),
-        1, 0.65, 8192, 180000, null, { taskType: 'rolling_plan', jsonMode: true, thinkingHint: 'low' }
-      ),
-      onUsage: (result) => emitTokenUsage(res, novel, 'reasoning', result),
-    });
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await ensureDetailedLongFormPlan({
+          novel, planData, chapterNumber: ch, totalChapters: totalPlannedChapters,
+          draft: resumeDraftFor(generationRun, ch),
+          requestPlan: (prompt) => streamGenerate(
+            '你是一位专业的小说章节规划师。你只负责细化已确认蓝图下的后续章节，不改变原有故事方向。',
+            prompt, null, signal, resolveApiConfig(req.userModelConfig, 'reasoning'),
+            1, 0.65, 8192, 180000, null, { taskType: 'rolling_plan', jsonMode: true, thinkingHint: 'low' }
+          ),
+          onUsage: (result) => emitTokenUsage(res, novel, 'reasoning', result),
+        });
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (signal?.aborted || attempt >= 2 || !isRetryablePlanningFailure(error)) throw error;
+        const delayMs = [2000, 5000][attempt];
+        try { res.write(`data: ${JSON.stringify({ type: 'status', message: `章节计划线路暂时不稳定，${Math.round(delayMs / 1000)} 秒后自动重试（${attempt + 1}/2）...` })}\n\n`); } catch {}
+        await waitForPlanningRetry(delayMs, signal);
+      }
+    }
+    if (lastError) throw lastError;
   } catch (error) {
-    if (signal?.aborted || error?.name === 'AbortError') throw error;
+    if (signal?.aborted) throw error;
     novel.status = 'paused';
     await saveNovelDoc(novel);
-    await settleGenerationRun(generationRun, 'paused', { phase: 'plan_required', lastCommittedChapter: getHighestChapterNumber(novel) });
+    await settleGenerationRun(generationRun, 'paused', {
+      phase: 'plan_required',
+      lastCommittedChapter: getHighestChapterNumber(novel),
+    });
+    console.warn(`[Plan] 第${ch}章起的细化失败，章节和草稿均已保留，等待计划重试：${error.message}`);
     try {
-      res.write(`data: ${JSON.stringify({ type: 'plan_needs_extension', message: `第${ch}章缺少有效的具体剧情计划，自动细化未成功，已暂停。已生成章节保留；请检查模型线路或修订计划后继续。` })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'plan_needs_extension', message: `第${ch}章起的详细计划暂时生成失败，已保留已有章节、计划和草稿。恢复线路后点击继续，将从这一批计划重新尝试。` })}\n\n`);
       res.end();
     } catch {}
     return false;
@@ -2438,11 +2456,37 @@ async function prepareDetailedChapterPlan({ req, res, novel, planData, ch, total
   return true;
 }
 
+function isRetryablePlanningFailure(error) {
+  if (error?.code === 'AI_PROVIDER_QUOTA' || [400, 401, 403, 404].includes(Number(error?.statusCode))) return false;
+  if (error?.name === 'AbortError' || [408, 409, 425, 429].includes(Number(error?.statusCode))
+    || Number(error?.statusCode) >= 500) return true;
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|terminated|stream (?:error|reset|closed)/i
+    .test(String(error?.message || ''));
+}
+
+function waitForPlanningRetry(delayMs, signal) {
+  return new Promise((resolve, reject) => {
+    const finish = () => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    };
+    const timer = setTimeout(finish, delayMs);
+    const abort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      const error = new Error('章节计划生成已暂停');
+      error.name = 'AbortError';
+      reject(error);
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+  });
+}
+
 function ensureExecutableChapterPlan(novel, targetWordCount) {
   const fixedChapterCount = getFixedChapterCount(novel);
   if (fixedChapterCount) {
     let plan = readChapterPlan(novel);
-    if (!plan.chapters.length && !String(novel.outline || '').trim()) return plan;
     const blueprint = ensureStoryBlueprint(novel, fixedChapterCount);
     if (importOutlineForeshadowing(blueprint, novel.outline, fixedChapterCount)) novel.markModified('storyBlueprint');
     plan = constrainChapterPlan(novel, plan, fixedChapterCount, { targetWords: targetWordCount });
@@ -2454,7 +2498,6 @@ function ensureExecutableChapterPlan(novel, targetWordCount) {
   }
   let plan = prepareCreativeState(novel);
   if (!plan.chapters.length) {
-    if (!String(novel.outline || '').trim()) return plan;
     plan = buildFallbackChapterPlan(novel, { targetWords: targetWordCount, chapterWordTarget: novel.chapterWordTarget });
   }
 
@@ -2549,14 +2592,24 @@ async function repairCommittedEnding({ req, res, novel, chapterNumber, planData,
       .map(hook => ({ id: hook.id, evidence: hook.resolutionEvidence })),
     endingVerification: endingReopenExcerpt(saved.content) ? null : saved.qualityReport?.endingVerification,
   }, contract.mandatoryResolutionHooks, []);
-  const closure = await verifyBookEnding({ req, res, novel, chapterNumber, contract, systemPrompt,
-    content: buffer || saved.content, signal: generationRun.controller.signal, chapterTokenStats: {},
-    draftReview: valueOf(generationRun.job, 'draftReview') || savedReview,
-    saveReviewedDraft: async (draft, _phase, draftReview) => {
-      buffer = draft;
-      await checkpoint.flush('closing_revision', { draftReview });
-    },
-  });
+  // 终章核验是长静默推理：必须有心跳，否则前端 180s 空闲看门狗断开 → 自动暂停
+  const endingVerifyHb = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) writeSseHeartbeat(res);
+  }, 10000);
+  endingVerifyHb.unref?.();
+  let closure;
+  try {
+    closure = await verifyBookEnding({ req, res, novel, chapterNumber, contract, systemPrompt,
+      content: buffer || saved.content, signal: generationRun.controller.signal, chapterTokenStats: {},
+      draftReview: valueOf(generationRun.job, 'draftReview') || savedReview,
+      saveReviewedDraft: async (draft, _phase, draftReview) => {
+        buffer = draft;
+        await checkpoint.flush('closing_revision', { draftReview });
+      },
+    });
+  } finally {
+    clearInterval(endingVerifyHb);
+  }
   const finalContent = closure.prepared.finalContent;
   assertDistinctOpening(finalContent, history, chapterNumber);
   assertDistinctEnding(finalContent, history, chapterNumber);
@@ -3199,7 +3252,7 @@ ${tmpl.dynamicPrompt}
         if (e?.attempts || e?.usage) emitTokenUsage(res, novel, 'reasoning', e);
         if (abortController.signal.aborted) throw e;
         console.error('章节计划生成失败:', e.message, '将根据已确认蓝图继续');
-        res.write(`data: ${JSON.stringify({ type: 'status', message: hasConfirmedBlueprint ? '章节计划生成超时或暂不可用，正根据已确认蓝图补全执行计划...' : '章节计划生成暂不可用，准备暂停并等待补充计划...' })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: 'status', message: hasConfirmedBlueprint ? '章节计划生成超时或暂不可用，正根据已确认蓝图补全执行计划...' : '章节计划生成暂不可用，正在保存进度并准备重试...' })}\n\n`);
       }
     }
 
@@ -3207,9 +3260,18 @@ ${tmpl.dynamicPrompt}
     generationPhase = 'creative_state';
     if (chapterPlan) novel.chapterPlan = chapterPlan;
     let planData = readChapterPlan(novel);
-    // 章节计划的 JSON 可能为空、被截断或无法解析。只要用户已经确认了
-    // 故事蓝图，就可以像“继续生成”一样使用保守的本地执行计划，避免
-    // 首次生成在 0 字处直接暂停。没有蓝图的旧 API 调用仍保留严格校验。
+    if (isBook && !planData.chapters.length) {
+      generationDone = true;
+      novel.status = 'paused';
+      await saveNovelDoc(novel);
+      await settleGenerationRun(generationRun, 'paused', { phase: 'plan_required', lastCommittedChapter: getHighestChapterNumber(novel) });
+      res.write(`data: ${JSON.stringify({ type: 'plan_needs_extension', message: outline.trim()
+        ? '章节计划未能生成，正文尚未开始。已有内容和大纲均已保留，点击继续会重新尝试生成计划。'
+        : '大纲暂不可用，正文尚未开始。已有设定均已保留，请补充或确认大纲后继续。' })}\n\n`);
+      res.end();
+      return;
+    }
+    // 计划为空时在正文开始前暂停。重试会重新生成同一阶段的计划。
     if (targetChapterCount) {
       planData = ensureExecutableChapterPlan(novel, targetWordCount);
       if (planData.chapters.length) {
@@ -3230,7 +3292,7 @@ ${tmpl.dynamicPrompt}
     } else planData = prepareCreativeState(novel, planData);
     await saveNovelDoc(novel);
 
-    // 整本生成必须建立在可机读章节计划上。计划生成失败时暂停，避免退化为无约束长循环。
+    // 整本生成必须建立在可机读章节计划上。
     if (isBook && !planData.chapters.length) {
       generationDone = true;
       await settleGenerationRun(generationRun, 'paused', { phase: 'plan_required' });
@@ -3289,12 +3351,23 @@ ${tmpl.dynamicPrompt}
           expertReview = { gated: true, localScore: gate.local.score, summary: '本地质量门控通过，未发起 AI 审稿' };
         } else {
           console.log(`[Expert] 第${chNum}章进入 AI 审稿（${gate.reason}）`);
-          const expertResult = await runExpertReview({
-            user: req.user, modelConfig: req.userModelConfig, novel, content: buffer, contract, signal: abortController.signal,
-            persona, styleAnchor: styleContinuityAnchor,
-            onStatus: (message) => { try { res.write(`data: ${JSON.stringify({ type: 'status', message })}\n\n`); } catch {} },
-            onUsage: (role, stats) => emitTokenUsage(res, novel, role, stats, chapterTokenStats),
-          });
+          // 审稿+修订是可能持续数分钟的全静默推理（尤其慢线路）：没有心跳，
+          // 前端 180s 空闲看门狗会主动断开 SSE → 服务端 abort → "自动暂停"。
+          const expertHb = setInterval(() => {
+            if (!res.writableEnded && !res.destroyed) writeSseHeartbeat(res);
+          }, 10000);
+          expertHb.unref?.();
+          let expertResult;
+          try {
+            expertResult = await runExpertReview({
+              user: req.user, modelConfig: req.userModelConfig, novel, content: buffer, contract, signal: abortController.signal,
+              persona, styleAnchor: styleContinuityAnchor,
+              onStatus: (message) => { try { res.write(`data: ${JSON.stringify({ type: 'status', message })}\n\n`); } catch {} },
+              onUsage: (role, stats) => emitTokenUsage(res, novel, role, stats, chapterTokenStats),
+            });
+          } finally {
+            clearInterval(expertHb);
+          }
           chapterContent = expertResult.content;
           expertReview = expertResult.review;
           if (chapterContent !== buffer) {
@@ -3440,7 +3513,17 @@ ${buildChapterTail({
           currentChapterNum = ch + 1;
           if (shouldReviewBlueprintAtChapter(novel, ch)) {
             try {
-              const proposal = await createStoryBlueprintProposal({ user: req.user, modelConfig: req.userModelConfig, novel, persona, signal: abortController.signal, onUsage: (role, stats) => emitTokenUsage(res, novel, role, stats) });
+              // 蓝图提案推理耗时长且全程静默，必须有心跳防止前端 180s 空闲断开
+              const blueprintHb = setInterval(() => {
+                if (!res.writableEnded && !res.destroyed) writeSseHeartbeat(res);
+              }, 10000);
+              blueprintHb.unref?.();
+              let proposal;
+              try {
+                proposal = await createStoryBlueprintProposal({ user: req.user, modelConfig: req.userModelConfig, novel, persona, signal: abortController.signal, onUsage: (role, stats) => emitTokenUsage(res, novel, role, stats) });
+              } finally {
+                clearInterval(blueprintHb);
+              }
               if (proposal) {
                 await saveNovelDoc(novel);
                 notifyBlueprintProposal(req.user, novel, proposal);
@@ -3654,6 +3737,73 @@ router.post('/continue/:novelId', auth, async (req, res) => {
     const previousPlanEnd = storedPlanBeforeResume.chapters.reduce(
       (max, chapter) => Math.max(max, Number(chapter.chapterNumber || 0)), 0
     );
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write(`data: ${JSON.stringify({ type: 'continue_start', novelId: novel._id, targetChapterCount })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'generation_job', jobId: valueOf(generationRun.job, 'jobId'), status: 'running' })}\n\n`);
+
+    // A previous initial-plan failure is resumable. Rebuild the missing plan
+    // before creating any local execution cards or requesting chapter prose.
+    if (mode === 'book' && outline.trim() && !storedPlanBeforeResume.chapters.length) {
+      const planHeartbeat = setInterval(() => {
+        if (!res.writableEnded && !res.destroyed) writeSseHeartbeat(res);
+      }, 10000);
+      planHeartbeat.unref?.();
+      const initialBatchEnd = targetChapterCount ? Math.min(targetChapterCount, 24) : undefined;
+      const planPrompt = buildChapterPlan(outline, targetWordCount, protagonistName, worldSetting, continuationPersona,
+        novel.storyBlueprint, novel.chapterWordTarget, contType, targetChapterCount, initialBatchEnd);
+      let planningError = null;
+      try {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            const result = await streamGenerate(
+              '你是一位专业的小说章节规划师。你的任务是制定详细的章节计划表，确保每章有明确目标、伏笔合理铺设和回收、结局节奏自然。',
+              planPrompt, null, abortController.signal, resolveApiConfig(req.userModelConfig, 'reasoning'),
+              1, 0.82, getChapterPlanOutputTokens(targetWordCount, novel.chapterWordTarget, targetChapterCount, initialBatchEnd),
+              600000, null, { taskType: 'rolling_plan', jsonMode: true }
+            );
+            const parsed = parseChapterPlan(result?.content || '');
+            if (!parsed.chapters.length) throw new Error('章节计划未返回可用章节');
+            emitTokenUsage(res, novel, 'reasoning', result);
+            novel.chapterPlan = result.content;
+            novel.chapterPlanData = parsed;
+            novel.markModified('chapterPlan');
+            novel.markModified('chapterPlanData');
+            await saveNovelDoc(novel);
+            planningError = null;
+            break;
+          } catch (error) {
+            planningError = error;
+            if (abortController.signal.aborted || attempt >= 2 || !isRetryablePlanningFailure(error)) break;
+            const delayMs = [2000, 5000][attempt];
+            try { res.write(`data: ${JSON.stringify({ type: 'status', message: `章节计划线路暂时不稳定，${Math.round(delayMs / 1000)} 秒后自动重试（${attempt + 1}/2）...` })}\n\n`); } catch {}
+            await waitForPlanningRetry(delayMs, abortController.signal);
+          }
+        }
+      } finally {
+        clearInterval(planHeartbeat);
+      }
+      if (planningError) {
+        novel.status = 'paused';
+        await saveNovelDoc(novel);
+        await settleGenerationRun(generationRun, 'paused', { phase: 'plan_required', lastCommittedChapter: getHighestChapterNumber(novel) });
+        res.write(`data: ${JSON.stringify({ type: 'plan_needs_extension', message: '章节计划仍未能生成，已有正文、草稿和原计划均已保留。恢复模型线路后点击继续，会重试同一阶段。' })}\n\n`);
+        res.end();
+        return;
+      }
+    }
+    if (mode === 'book' && !outline.trim() && !storedPlanBeforeResume.chapters.length) {
+      novel.status = 'paused';
+      await saveNovelDoc(novel);
+      await settleGenerationRun(generationRun, 'paused', { phase: 'plan_required', lastCommittedChapter: getHighestChapterNumber(novel) });
+      res.write(`data: ${JSON.stringify({ type: 'plan_needs_extension', message: '这部作品还没有可用大纲或章节计划，正文尚未继续生成。请补充或确认大纲后点击继续。' })}\n\n`);
+      res.end();
+      return;
+    }
     let planData = ensureExecutableChapterPlan(novel, targetWordCount);
     const highestChapter = getHighestChapterNumber(novel);
     const completionAtResume = assessBookCompletion(novel, planData, targetWordCount);
@@ -3685,16 +3835,6 @@ router.post('/continue/:novelId', auth, async (req, res) => {
     novel.status = 'generating';
     await saveNovelDoc(novel);
 
-    // 设置 SSE
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
-
-    res.write(`data: ${JSON.stringify({ type: 'continue_start', novelId: novel._id, targetChapterCount })}\n\n`);
-    res.write(`data: ${JSON.stringify({ type: 'generation_job', jobId: valueOf(generationRun.job, 'jobId'), status: 'running' })}\n\n`);
     if (needsClosingChapter) {
       res.write(`data: ${JSON.stringify({ type: 'status', message: `正在安排终章回收 ${pendingAtResume.length} 条尚未解决的伏笔...` })}\n\n`);
     } else if (resumedPlanEnd > previousPlanEnd && previousPlanEnd > 0) {
@@ -3755,12 +3895,23 @@ router.post('/continue/:novelId', auth, async (req, res) => {
           expertReview = { gated: true, localScore: gate.local.score, summary: '本地质量门控通过，未发起 AI 审稿' };
         } else {
           console.log(`[Expert] 第${chNum}章进入 AI 审稿（${gate.reason}）`);
-          const expertResult = await runExpertReview({
-            user: req.user, modelConfig: req.userModelConfig, novel, content: buffer, contract, signal: abortController.signal,
-            persona, styleAnchor: styleContinuityAnchor,
-            onStatus: (message) => { try { res.write(`data: ${JSON.stringify({ type: 'status', message })}\n\n`); } catch {} },
-            onUsage: (role, stats) => emitTokenUsage(res, novel, role, stats, chapterTokenStats),
-          });
+          // 审稿+修订是可能持续数分钟的全静默推理（尤其慢线路）：没有心跳，
+          // 前端 180s 空闲看门狗会主动断开 SSE → 服务端 abort → "自动暂停"。
+          const expertHb = setInterval(() => {
+            if (!res.writableEnded && !res.destroyed) writeSseHeartbeat(res);
+          }, 10000);
+          expertHb.unref?.();
+          let expertResult;
+          try {
+            expertResult = await runExpertReview({
+              user: req.user, modelConfig: req.userModelConfig, novel, content: buffer, contract, signal: abortController.signal,
+              persona, styleAnchor: styleContinuityAnchor,
+              onStatus: (message) => { try { res.write(`data: ${JSON.stringify({ type: 'status', message })}\n\n`); } catch {} },
+              onUsage: (role, stats) => emitTokenUsage(res, novel, role, stats, chapterTokenStats),
+            });
+          } finally {
+            clearInterval(expertHb);
+          }
           chapterContent = expertResult.content;
           expertReview = expertResult.review;
           if (chapterContent !== buffer) {
@@ -3935,7 +4086,17 @@ ${buildChapterTail({
           await generateOneChapter(ch, chPrompt, contract);
           if (shouldReviewBlueprintAtChapter(novel, ch)) {
             try {
-              const proposal = await createStoryBlueprintProposal({ user: req.user, modelConfig: req.userModelConfig, novel, persona, signal: abortController.signal, onUsage: (role, stats) => emitTokenUsage(res, novel, role, stats) });
+              // 蓝图提案推理耗时长且全程静默，必须有心跳防止前端 180s 空闲断开
+              const blueprintHb = setInterval(() => {
+                if (!res.writableEnded && !res.destroyed) writeSseHeartbeat(res);
+              }, 10000);
+              blueprintHb.unref?.();
+              let proposal;
+              try {
+                proposal = await createStoryBlueprintProposal({ user: req.user, modelConfig: req.userModelConfig, novel, persona, signal: abortController.signal, onUsage: (role, stats) => emitTokenUsage(res, novel, role, stats) });
+              } finally {
+                clearInterval(blueprintHb);
+              }
               if (proposal) {
                 await saveNovelDoc(novel);
                 notifyBlueprintProposal(req.user, novel, proposal);
@@ -4001,7 +4162,10 @@ ${buildChapterTail({
         await refreshGenerationMemory({ req, res, novel, signal: abortController.signal });
         const chapterNumber = getHighestChapterNumber(novel) + 1;
         const totalPlannedChapters = targetChapterCount ?? getTotalPlannedChapters(planData, targetWordCount, chapterNumber - 1);
-        if (targetChapterCount && !await prepareDetailedChapterPlan({ req, res, novel, planData, ch: chapterNumber, totalPlannedChapters, signal: abortController.signal, generationRun })) return;
+        if (targetChapterCount && !await prepareDetailedChapterPlan({ req, res, novel, planData, ch: chapterNumber, totalPlannedChapters, signal: abortController.signal, generationRun })) {
+          generationDone = true;
+          return;
+        }
         const contract = buildChapterContract({
           novel,
           chapterNumber,
