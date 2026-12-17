@@ -5,7 +5,7 @@ export const pages = [
     intro: '下载免费的桌面工作台，再连接你选择的后端与模型。',
     body: `<section><h2>下载 Windows 64 位安装包</h2><div class="download-panel">{{download}}<p>安装包版本 {{version}} · 发布标签 {{tag}} · Windows 64 位</p><code>{{filename}}</code></div><p>主按钮直接下载 GitHub Release 中的 exe 附件。需要查看其他版本，请打开<a href="{{repository}}/releases" target="_blank" rel="noopener">完整版本记录</a>。当前已提供的附件以 Release 页面为准。</p></section>
     <section><h2>安装和第一次启动</h2><ol><li>下载并运行安装包，按提示选择安装位置。</li><li>启动 MirrorNovel，确认连接的后端服务可用，然后登录账号。</li><li>进入「模型线路」，配置自己的接口并测试连接；也可以<a href="{{author}}" target="_blank" rel="noopener">联系作者提供模型</a>，咨询接入安排。</li><li>选择题材、人设与世界观，从大纲开始完成第一轮创作。</li></ol><p>当前 Windows 构建未启用代码签名。请从本项目 Release 获取安装包，核对来源与版本后决定是否安装。</p></section>
-    <section><h2>安装包里包含什么？</h2><p>桌面界面、本地静态服务和 API 代理包含在安装包中。完整业务后端、数据库与模型权重需要另行准备或由服务提供方提供，桌面端不是完全离线的一体包。</p><p>软件免费下载使用。模型与后端服务是否收费、可用额度多少，取决于你选择的渠道。</p></section>
+    <section><h2>安装包里包含什么？</h2><p>桌面界面、本地静态服务和 API 代理包含在安装包中。完整业务后端、数据库与模型权重需要另行准备或由服务提供方提供，桌面端不是完全离线的一体包。想先体验流程，也可以直接<a href="https://socialistic.ai/zh/skill/mirrornovel-6919f5?utm_source=github&utm_medium=host_page&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink" target="_blank" rel="noopener">在浏览器里试跑创作工作流 ↗</a>。</p><p>软件免费下载使用。模型与后端服务是否收费、可用额度多少，取决于你选择的渠道。</p></section>
     <section><h2>接下来做什么？</h2><div class="related-links"><a href="/docs/getting-started/">完成第一次创作 →</a><a href="/docs/model-setup/">配置个人模型 →</a><a href="/docs/self-hosting/">连接自建后端 →</a></div></section>`
   },
   {
