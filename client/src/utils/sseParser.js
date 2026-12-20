@@ -13,6 +13,7 @@ export const SSE_TERMINAL_TYPES = Object.freeze([
   'cancelled',
   'token_exhausted',
   'plan_needs_extension',
+  'ending_extension_offer',
   'error',
 ])
 

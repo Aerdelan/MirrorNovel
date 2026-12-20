@@ -195,6 +195,21 @@ async function startContinue() {
  else if (status.type === 'quality_notice') { continueStatus.value = $t('generate.statusQualityNotice', { n: status.chapterNumber, issues: status.report?.issues?.join('；') || $t('continue.qualityRecorded') }) }
  else if (status.type === 'thinking') { continueStatus.value = $t('generate.statusThinkingUnits', { n: status.length || 0 }) }
  else if (status.type === 'plan_needs_extension') { isGenerating.value = false; continueStatus.value = status.message || $t('generate.statusPlanExtend') }
+ else if (status.type === 'ending_extension_offer') {
+  isGenerating.value = false
+  const decision = window.confirm(`${status.message || '原计划末尾仍有内容未收束。是否增加 3 章用于收束？'}\n\n点击“确定”增加章节，点击“取消”按现有章节强制结尾。`) ? 'extend' : 'force_end'
+  isGenerating.value = true
+  novelStore.continueGeneration(continueNovelId.value, (chunk, fullText) => { wordCount.value = fullText.length }, (next) => {
+   if (next.type === 'completed') { generationDone.value = true; isGenerating.value = false; continueStatus.value = '' }
+   else if (next.type === 'ending_extension_offer') {
+    const again = window.confirm(`${next.message || '新增章节后仍未完成收束。是否再增加 3 章？'}\n\n点击“确定”继续加章，点击“取消”强制结尾。`) ? 'extend' : 'force_end'
+    novelStore.continueGeneration(continueNovelId.value, (chunk, fullText) => { wordCount.value = fullText.length }, (finalEvent) => {
+     if (finalEvent.type === 'completed') { generationDone.value = true; isGenerating.value = false; continueStatus.value = '' }
+     else if (finalEvent.type === 'error' || finalEvent.type === 'paused' || finalEvent.type === 'plan_needs_extension') { isGenerating.value = false; continueStatus.value = finalEvent.message || $t('generate.statusPaused') }
+    }, genMode.value, again)
+   } else if (next.type === 'error' || next.type === 'paused' || next.type === 'plan_needs_extension') { isGenerating.value = false; continueStatus.value = next.message || $t('generate.statusPaused') }
+  }, genMode.value, decision).catch((error) => { isGenerating.value = false; continueStatus.value = error.message || $t('generate.statusPaused') })
+ }
  else if (status.type === 'token_exhausted') { isGenerating.value = false; continueStatus.value = $t('generate.statusStopped') }
  else if (status.type === 'error') { isGenerating.value = false; continueStatus.value = status.message || $t('continue.errContinue'); notifyModelError(status.message) }
  else if (status.type === 'disconnected') { isGenerating.value = false; continueStatus.value = status.message || $t('common.streamDisconnected') }

@@ -1514,7 +1514,7 @@ async function startGen() {
  (event) => {
  if (epoch !== generationEpoch) return
  lastGenerationActivity = Date.now()
- if (['completed', 'paused', 'cancelled', 'token_exhausted', 'plan_needs_extension', 'error'].includes(event.type)) finishAttempt()
+ if (['completed', 'paused', 'cancelled', 'token_exhausted', 'plan_needs_extension', 'ending_extension_offer', 'error'].includes(event.type)) finishAttempt()
  if (event.type === 'outline') {
  outlineStreamingText.value = event.content
  if (event.tokenUsage) outlineTokenUsage.value = event.tokenUsage
@@ -1557,6 +1557,24 @@ async function startGen() {
  genStatus.value = $t('generate.statusStopped'); generating.value = false
  } else if (event.type === 'plan_needs_extension') {
  genStatus.value = event.message || $t('generate.statusPlanExtend'); generating.value = false
+ } else if (event.type === 'ending_extension_offer') {
+  generating.value = false
+  const decision = window.confirm(`${event.message || '原计划末尾仍有内容未收束。是否增加 3 章用于收束？'}\n\n点击“确定”增加章节，点击“取消”按现有章节强制结尾。`) ? 'extend' : 'force_end'
+  if (generatedNovelId.value) {
+   generating.value = true
+   genStatus.value = decision === 'extend' ? '正在增加收束章节...' : '正在按现有章节强制结尾...'
+   novelStore.continueGeneration(generatedNovelId.value, (_chunk, text) => { rawStreamingText.value = text; streamingText.value = text; scrollToBottom() }, (next) => {
+    if (next.type === 'completed') { generating.value = false; genOk.value = true; genStatus.value = $t('generate.statusDone') }
+    else if (next.type === 'ending_extension_offer') {
+      const again = window.confirm(`${next.message || '新增章节后仍未完成收束。是否再增加 3 章？'}\n\n点击“确定”继续加章，点击“取消”强制结尾。`) ? 'extend' : 'force_end'
+      novelStore.continueGeneration(generatedNovelId.value, (_c, text) => { rawStreamingText.value = text; streamingText.value = text }, (finalEvent) => {
+        if (finalEvent.type === 'completed') { generating.value = false; genOk.value = true; genStatus.value = $t('generate.statusDone') }
+        else if (finalEvent.type === 'error' || finalEvent.type === 'paused' || finalEvent.type === 'plan_needs_extension') { generating.value = false; genStatus.value = finalEvent.message || $t('generate.statusPaused') }
+      }, 'book', again)
+    }
+    else if (next.type === 'error' || next.type === 'paused' || next.type === 'plan_needs_extension') { generating.value = false; genStatus.value = next.message || $t('generate.statusPaused') }
+   }, 'book', decision).catch((error) => { generating.value = false; genStatus.value = error.message || $t('generate.statusPaused') })
+  }
  } else if (event.type === 'disconnected') {
  genStatus.value = event.message || $t('common.streamDisconnected')
  followDisconnectedGeneration()

@@ -170,7 +170,7 @@ async function fetchFullTypes() {
  return xhr
  }
 
- function continueGeneration(novelId, onChunk, onStatus, mode) {
+ function continueGeneration(novelId, onChunk, onStatus, mode, endingDecision) {
  streamingText.value = ''
  const token = localStorage.getItem('token')
  const xhr = new XMLHttpRequest()
@@ -193,7 +193,7 @@ async function fetchFullTypes() {
  // XHR guarantees loadend after error; final classification happens there so
  // onerror + onloadend cannot report the same disconnect twice.
  xhr.onerror = () => {}
- xhr.send(JSON.stringify({ mode: mode || 'chapter' }))
+ xhr.send(JSON.stringify({ mode: mode || 'chapter', ...(endingDecision ? { endingDecision } : {}) }))
  })
  }
 

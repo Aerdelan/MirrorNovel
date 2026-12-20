@@ -504,7 +504,7 @@ function buildOutlineSpec(requirements, fixed) {
 目标约${requirements.target}字，${fixed ? `全书固定${chapterLimit}章` : `预计需要${chapterLimit}章`}（每章约${requirements.chapterWords}字）。根据故事安排${requirements.phaseCount}个剧情阶段、约${requirements.nodeCount}个关键节点、${requirements.coreCharacterCount}名核心常驻角色、全书约${requirements.characterCount}名有明确功能的主要/阶段配角，${subplotTarget}。避免套用固定模板。阶段配角在其所属阶段首次出现并获得档案。
 ${chapterPacing}
 ${fixed ? `剧情节点、支线结果和伏笔回收均安排在第1至${chapterLimit}章。` : ''}
-${closingStart < chapterLimit ? `预留第${closingStart}章到第${chapterLimit}章为终局，按章完成主要揭晓、冲突解决及结果落地。第${chapterLimit}章呈现最终结果与人物的新处境。` : `第${chapterLimit}章内安排主要揭晓、冲突解决和具体后果。`}
+${closingStart < chapterLimit ? `预留第${closingStart}章到第${chapterLimit}章为终局，按章完成主要揭晓、冲突解决及结果落地。第${chapterLimit}章呈现最终结果与人物的新处境。终局窗口开始时不得再新增需要后续回答的伏笔，所有未回收伏笔必须明确分配到终局窗口内的具体章节。` : `第${chapterLimit}章内安排主要揭晓、冲突解决和具体后果。所有伏笔必须在本章给出可见结果。`}
 
 【输出内容要求 — 信息密度优先，长度是结果不是目标】
 1. 故事主线：写清起因、阶段性目标、因果链、主要反转、终局代价与结局落点，不能只写一句复仇/成长概括。
@@ -515,7 +515,7 @@ ${closingStart < chapterLimit ? `预留第${closingStart}章到第${chapterLimit
 6. 支线与人物关系网：${requirements.subplotCount ? `至少${requirements.subplotCount}条支线。每条写发起人物、独立目标、与主线的连接、至少两个转折、可能的误导、回收节点和最终状态。` : '集中描述关系如何随主线行动发生变化。'}
 7. 关键节点：至少${requirements.nodeCount}个，按章节范围排列。每个节点必须写清：触发条件→参与人物→具体事件→信息变化→后果与对下一节点的推动；禁止只列结果不写因果。
 8. 伏笔与回收表：${fixed && chapterLimit < 9 ? '按剩余篇幅设置能够在书内回收的伏笔。' : `列出不少于${hookCount}组伏笔。`}逐一标明埋设章、表面解释、真实含义和回收章，禁止只写“后续揭晓”。
-9. 结局方向：说明主线、主要支线、人物弧线和核心悬念如何分别收束；允许保留余波，但不能只写“主角成功”。
+9. 结局方向：说明主线、主要支线、人物弧线和核心悬念如何分别收束；允许保留余波，但不能只写“主角成功”。必须写出终局窗口的章节预算，保证最后一章只承担最终状态、代价和余波，不承担第一次揭晓的大量信息。
 
 【反重复约束】
 - 禁止用"更强的敌人/更大的危机/更高的境界"式数字升级凑节点；相邻阶段和节点必须改变人物关系或信息状态，而不只是提高强度。
@@ -1615,6 +1615,7 @@ async function streamGenerate(systemPrompt, userPrompt, onChunk, signal, apiConf
         finalError.message = `${finalError.message} —— 当前线路：${config.model} @ ${routeHost}`;
         finalError.isApiError = true;
         finalError.statusCode = e?.statusCode || 0;
+        finalError.failureSource = 'provider_network';
       }
       throw attachTelemetry(finalError);
     }
@@ -1714,7 +1715,7 @@ ${outline || '无大纲，请自行规划故事'}`;
 关键规则：
 1. 必须完整输出第 1 至第 ${batchEnd} 章，不能省略、不能用“其余同理”。每个核心事件限 18-42 个汉字，其他字符串尽量短。
 2. 每章只能有一个核心事件；相邻章节不得重复。章节角色只可使用：主线推进、关系推进、信息揭示、喘息推进、收束。
-3. 同一伏笔在埋设与回收字段使用同一名称。将回收分配到对应剧情出现的章节，第${closingStart}章起集中完成剩余伏笔和人物关系的收束。第${estChapters}章必须是“收束”，以具体场景呈现核心冲突结果、人物选择和后果。终局只推进已建立的矛盾，不再埋设需要后续章节回答的伏笔。没有伏笔或角色请使用空字符串。
+3. 同一伏笔在埋设与回收字段使用同一名称。将回收分配到对应剧情出现的章节，第${closingStart}章起集中完成剩余伏笔和人物关系的收束。进入终局窗口时，检查所有未回收伏笔并把它们重新分配到剩余章节。第${estChapters}章必须是“收束”，以具体场景呈现核心冲突结果、人物选择和后果。终局只推进已建立的矛盾，不再埋设需要后续章节回答的伏笔。没有伏笔或角色请使用空字符串。
 4. 张力是 1-10；连续 3 章不得都高于 7；全书约安排 ${plannedBreaths} 个喘息推进章，但位置和形式必须由当前人物压力、关系状态、题材和前后事件决定，禁止固定每隔 N 章安排，也禁止所有作品使用同一种日常模板。
 5. 喘息推进章不是无意义凑字数：必须让关系、信息、记忆、物件、支线或伏笔发生可见变化；可以是生活、旅途、工作、仪式、梦境、共同空间或题材特有的低压场景，但只能选择适合本书世界和人物的形式。
 6. 每条蓝图支线至少要有进入章节、一次中段变化和回收/转化章节；阶段反转必须落到具体章节，不能只写在 phases 总述。

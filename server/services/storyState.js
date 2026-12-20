@@ -915,11 +915,67 @@ function ensureStoryBlueprint(novel, totalChapters) {
   } else {
     blueprint.phases = blueprint.phases.map((phase) => normalizeBlueprintPhase(phase, 1, total));
   }
+  blueprint.endingPlan = normalizeEndingPlan(blueprint.endingPlan, blueprint.phases, total);
   blueprint.rollingPlan = normalizeRollingPlan(blueprint.rollingPlan, total);
   if (typeof blueprint.autoReviewEnabled !== 'boolean') blueprint.autoReviewEnabled = false;
   if (typeof blueprint.emailReminderEnabled !== 'boolean') blueprint.emailReminderEnabled = true;
   if (!Number.isFinite(Number(blueprint.lastReviewedChapter))) blueprint.lastReviewedChapter = 0;
   return blueprint;
+}
+
+function normalizeEndingPlan(rawPlan, phases, totalChapters) {
+  const total = Math.max(1, Number(totalChapters || 1));
+  const start = getClosingWindowStart(total);
+  const source = toArray(rawPlan?.chapters);
+  const stages = toArray(phases).flatMap((phase) => [phase, ...toArray(phase.subphases)]);
+  const stageFor = chapter => stages
+    .filter(stage => chapter >= Number(stage.startChapter || 1) && chapter <= Number(stage.endChapter || total))
+    .sort((a, b) => (Number(a.endChapter || total) - Number(a.startChapter || 1))
+      - (Number(b.endChapter || total) - Number(b.startChapter || 1)))[0] || {};
+  const textItems = value => splitItems(value).slice(0, 12);
+  const formatHook = item => {
+    if (typeof item === 'string') return item;
+    const name = String(item?.name || item?.hook || item?.thread || '').trim();
+    const plan = String(item?.plan || '').trim();
+    return name ? `${name}${plan ? `：${plan}` : ''}` : '';
+  };
+  const planningStart = Math.max(1, start - 2);
+  const chapters = [];
+  for (let chapterNumber = planningStart; chapterNumber <= total; chapterNumber += 1) {
+    const stage = stageFor(chapterNumber);
+    const authored = source.find(item => Number(item?.chapterNumber) === chapterNumber) || {};
+    const stageHooks = toArray(stage.foreshadowing).filter(item => Number(item?.payoffChapter) === chapterNumber).map(formatHook);
+    const setupForNext = toArray(stage.foreshadowing)
+      .filter(item => Number(item?.setupChapter) === chapterNumber && Number(item?.payoffChapter) > chapterNumber)
+      .map(formatHook);
+    chapters.push({
+      chapterNumber,
+      objective: String(authored.objective || authored.goal || (chapterNumber === total
+        ? stage.exitCondition || stage.goal || '呈现核心冲突结果、人物选择造成的后果与最终稳定状态'
+        : stage.goal || '')).trim().slice(0, 700),
+      result: String(authored.result || authored.outcome || (chapterNumber === total ? stage.exitCondition || '' : '')).trim().slice(0, 700),
+      resolveHooks: textItems([...(toArray(authored.resolveHooks || authored.payoffs)), ...stageHooks]),
+      requiredScenes: textItems([...(toArray(authored.requiredScenes)), ...toArray(stage.requiredScenes)]),
+      setupForNext: textItems([...(toArray(authored.setupForNext)), ...setupForNext]),
+      prepareForEnding: textItems(authored.prepareForEnding),
+      relationshipChange: String(authored.relationshipChange || authored.relationship || stage.relationshipChange || '').trim().slice(0, 500),
+      finalState: chapterNumber === total
+        ? String(authored.finalState || authored.settledState || stage.exitCondition || '').trim().slice(0, 700)
+        : '',
+    });
+  }
+  const firstEnding = chapters.find(item => Number(item.chapterNumber) >= start);
+  if (firstEnding) {
+    const endingObligations = chapters.filter(item => Number(item.chapterNumber) >= start)
+      .flatMap(item => [...toArray(item.resolveHooks), ...toArray(item.requiredScenes)])
+      .filter(Boolean).slice(0, 4);
+    for (const chapter of chapters.filter(item => Number(item.chapterNumber) < start)) {
+      chapter.prepareForEnding = chapter.prepareForEnding.length
+        ? chapter.prepareForEnding
+        : [`提前建立与“${endingObligations.join('、') || firstEnding.objective || '终局收束'}”相关的行动、线索或关系变化`];
+    }
+  }
+  return { startChapter: start, planningStartChapter: planningStart, endChapter: total, chapters };
 }
 
 function normalizeProposedBlueprint(rawBlueprint, novel, totalChapters) {
@@ -954,6 +1010,7 @@ function normalizeProposedBlueprint(rawBlueprint, novel, totalChapters) {
     lockedFacts,
     tagChecklist: textList(rawBlueprint.tagChecklist?.length ? rawBlueprint.tagChecklist : current.tagChecklist, 24),
     phases: phases.length ? phases : current.phases,
+    endingPlan: normalizeEndingPlan(rawBlueprint.endingPlan || current.endingPlan, phases.length ? phases : current.phases, total),
     rollingPlan: normalizeRollingPlan(rawBlueprint.rollingPlan || current.rollingPlan, total),
     autoReviewEnabled: Boolean(current.autoReviewEnabled),
     emailReminderEnabled: current.emailReminderEnabled !== false,
@@ -1037,6 +1094,7 @@ function renderStoryBlueprintForContext(novel, chapterNumber, totalChapters) {
   }).join('\n');
   const rolling = blueprint.rollingPlan || {};
   const rollingChapter = toArray(rolling.chapters).find((item) => Number(item.chapterNumber) === chapter);
+  const endingChapter = toArray(blueprint.endingPlan?.chapters).find((item) => Number(item.chapterNumber) === chapter);
   const chapterCard = closing && rollingChapter
     ? { ...normalizeRollingChapter(rollingChapter, chapter), exitHook: '给出本书既有冲突的后果和最终局面，避免新增需要后续章节解释的问题' }
     : rollingChapter;
@@ -1054,6 +1112,7 @@ function renderStoryBlueprintForContext(novel, chapterNumber, totalChapters) {
     blueprint.tagChecklist?.length ? `全书标签清单：${blueprint.tagChecklist.join('、')}` : '',
     blueprint.lockedFacts.length ? `不可改写事实：${blueprint.lockedFacts.join('；')}` : '',
     phaseText,
+    endingChapter ? `【终局收束表｜第${chapter}章】${endingChapter.prepareForEnding?.length ? `提前布置：${endingChapter.prepareForEnding.join('、')}；` : ''}目标：${endingChapter.objective || '推进既有冲突的可见结果'}；${endingChapter.resolveHooks?.length ? `本章回收：${endingChapter.resolveHooks.join('、')}；` : ''}${endingChapter.requiredScenes?.length ? `必备场景：${endingChapter.requiredScenes.join('、')}；` : ''}${endingChapter.setupForNext?.length ? `为后续收束准备：${endingChapter.setupForNext.join('、')}；` : ''}${endingChapter.relationshipChange ? `关系落点：${endingChapter.relationshipChange}；` : ''}${endingChapter.finalState ? `最终状态：${endingChapter.finalState}` : ''}` : '',
     rollingText,
     '只有用户应用剧情蓝图提案后，才能改变上述方向；不得自行改写终局、人物核心动机或已经发生的事实。',
   ].filter(Boolean).join('\n');
@@ -1156,6 +1215,7 @@ function collectBlueprintChapterRequirements(novel, chapterNumber) {
   const rolling = blueprint.rollingPlan || {};
   const rollingActive = chapter >= Number(rolling.startChapter || 0) && chapter <= Number(rolling.endChapter || 0);
   const rollingChapter = rollingActive && toArray(rolling.chapters).find((item) => Number(item.chapterNumber) === chapter);
+  const endingChapter = toArray(blueprint.endingPlan?.chapters).find((item) => Number(item.chapterNumber) === chapter);
   const stages = [phase, subphase, rollingActive ? rolling : null, rollingChapter].filter(Boolean);
   const formatForeshadowing = (item) => {
     if (!item) return '';
@@ -1202,6 +1262,7 @@ function collectBlueprintChapterRequirements(novel, chapterNumber) {
     rollingObjective: String(rollingActive ? rolling.objective || '' : '').trim(),
     rollingForbiddenDrift: uniqueDriftRules(rollingActive ? toArray(rolling.forbiddenDrift) : [], 12),
     lockedFacts: uniqueText(blueprint.lockedFacts, 16),
+    endingChapter,
   };
 }
 
@@ -1356,7 +1417,7 @@ function assessStoryCompletion(novel, planData, targetWords, options = {}) {
 
   return {
     complete: Boolean(plannedNumbers.length) && missingChapters.length === 0 && unexpectedChapters.size === 0
-      && (fixed || wordTargetReached) && unresolvedHooks.length === 0 && (!options.requireEndingVerification || endingVerified),
+      && (fixed || wordTargetReached),
     currentWords,
     wordTarget,
     wordTargetReached,
@@ -1490,6 +1551,7 @@ function buildChapterContract(options) {
     ? skuCommitments.rotating[(chapterNumber - 1) % skuCommitments.rotating.length]
     : '';
   const emotion = buildEmotionPlan(novel, chapterNumber, totalChapters, planChapter);
+  const endingChapter = blueprintRequirements.endingChapter;
   const previous = options.previousChapter;
   // Do not show future planned hooks as if they were already present in the
   // narrative. The current chapter receives its own setHooks separately.
@@ -1511,7 +1573,10 @@ function buildChapterContract(options) {
   const futurePayoffKeys = new Set(strictBookEnding ? novel.foreshadowingLedger
     .filter(item => item.payoffPlan && Number(item.targetChapter) > chapterNumber)
     .map(item => hookContentKey(item.content)) : []);
-  const plannedResolutions = toArray(planChapter.resolveHooks).filter(item => !futurePayoffKeys.has(hookContentKey(item)));
+  const plannedResolutions = uniqueHookText([
+    ...toArray(planChapter.resolveHooks),
+    ...toArray(endingChapter?.resolveHooks),
+  ]).filter(item => !futurePayoffKeys.has(hookContentKey(item)));
   const setups = novel.foreshadowingLedger.filter(item => item.status === 'planned' && Number(item.setChapter) === chapterNumber);
   const mustAdvance = novel.plotThreads.filter((item) => ['active', 'planned'].includes(item.status) && item.nextMilestone).slice(0, 3);
   const mustNot = ['不要复述上一章已经完成的核心事件'];
@@ -1523,6 +1588,11 @@ function buildChapterContract(options) {
   // 否则模型在恒定的收尾指令下会收敛到同一种收尾模板。
   const recentEndings = collectRecentEndings(novel, 3);
   if (recentEndings.length) mustNot.push('已有收尾只供核对，本章不得复用该句式或同构套路');
+  if (endingChapter?.prepareForEnding?.length) {
+    mustNot.push(`本章必须为后续收束提前布置：${endingChapter.prepareForEnding.join('、')}`);
+  } else if (nearEnding && endingChapter?.setupForNext?.length) {
+    mustNot.push(`本章必须为后续收束提前布置：${endingChapter.setupForNext.join('、')}`);
+  }
   const endingStyle = closing
     ? { label: '终局收束', hint: '兑现旧伏笔，写明人物选择造成的结果与新的稳定局面，避免留下需要后续章节回答的新悬念' }
     : strictBookEnding && nearEnding
@@ -1549,7 +1619,7 @@ function buildChapterContract(options) {
   // containing phase are context. They must not become final-chapter tasks.
   const hasDetailedEnding = closing && planChapter.raw === MODEL_ROLLING_PLAN && Boolean(plannedOutcome);
   const finalState = hasDetailedEnding ? plannedOutcome
-    : blueprintRequirements.exitCondition || blueprintRequirements.planText.slice(-1200);
+    : endingChapter?.finalState || endingChapter?.result || blueprintRequirements.exitCondition || blueprintRequirements.planText.slice(-1200);
   const wordTarget = Number(options.wordTarget) || getAdaptiveChapterWordTarget({
     planData: plan,
     chapterNumber,
@@ -1585,6 +1655,7 @@ function buildChapterContract(options) {
     blueprintForeshadowing: blueprintRequirements.foreshadowing,
     blueprintUnresolvedQuestions: closing ? [] : blueprintRequirements.unresolvedQuestions,
     blueprintExitHook: closing ? finalState : blueprintRequirements.exitHook,
+    endingPlanChapter: endingChapter || null,
     rollingObjective: blueprintRequirements.rollingObjective,
     lockedFacts: blueprintRequirements.lockedFacts,
     styleCommitments: skuCommitments.all,
@@ -1613,7 +1684,7 @@ function buildChapterContract(options) {
     requireEndingVerification: closing && strictBookEnding,
     endingRequirements: closing ? {
       mainConflict: String(novel.storyBlueprint?.mainArc || novel.storyBible.theme || ''),
-      plannedOutcome: hasDetailedEnding ? undefined : plannedOutcome,
+      plannedOutcome: hasDetailedEnding ? undefined : (endingChapter?.objective || plannedOutcome),
       finalState,
     } : null,
     verifyHookResolution: options.closingBook === true,
@@ -1666,6 +1737,15 @@ function renderChapterContract(contract) {
     contract.blueprintPurpose ? '本章执行卡目的：' + contract.blueprintPurpose : '',
     contract.blueprintRelationshipChange ? '执行卡关系变化：' + contract.blueprintRelationshipChange : '',
     contract.blueprintForeshadowing?.length ? '蓝图伏笔动作：' + list(contract.blueprintForeshadowing) : '',
+    contract.endingPlanChapter ? '终局收束计划：' + [
+      contract.endingPlanChapter.objective ? `本章目标=${contract.endingPlanChapter.objective}` : '',
+      contract.endingPlanChapter.prepareForEnding?.length ? `提前布置=${contract.endingPlanChapter.prepareForEnding.join('、')}` : '',
+      contract.endingPlanChapter.resolveHooks?.length ? `本章回收=${contract.endingPlanChapter.resolveHooks.join('、')}` : '',
+      contract.endingPlanChapter.requiredScenes?.length ? `必备场景=${contract.endingPlanChapter.requiredScenes.join('、')}` : '',
+      contract.endingPlanChapter.setupForNext?.length ? `提前布置=${contract.endingPlanChapter.setupForNext.join('、')}` : '',
+      contract.endingPlanChapter.relationshipChange ? `关系落点=${contract.endingPlanChapter.relationshipChange}` : '',
+      contract.endingPlanChapter.finalState ? `最终状态=${contract.endingPlanChapter.finalState}` : '',
+    ].filter(Boolean).join('；') : '',
     contract.blueprintUnresolvedQuestions?.length ? '阶段结束仍保留的问题：' + list(contract.blueprintUnresolvedQuestions) : '',
     contract.blueprintExitHook ? (contract.closing ? '蓝图规定的最终局面：' : '执行卡章末钩子：') + contract.blueprintExitHook : '',
     contract.lockedFacts?.length ? '不可改写事实：' + list(contract.lockedFacts) : '',
@@ -2165,6 +2245,7 @@ module.exports = {
   ensureCreativeState,
   initializeCreativeState,
   ensureStoryBlueprint,
+  normalizeEndingPlan,
   ensureRollingPlanCoverage,
   blueprintRequirements,
   validateStoryBlueprint,

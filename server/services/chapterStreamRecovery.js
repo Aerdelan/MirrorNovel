@@ -35,6 +35,14 @@ function splitSentences(buffer) {
   return { sentences: parts.slice(0, -1).filter(Boolean), rest: last };
 }
 
+function isRetryableProviderFailure(error) {
+  const status = Number(error?.statusCode) || 0;
+  if (error?.code === 'AI_PROVIDER_QUOTA' || [400, 401, 403, 404, 402].includes(status)) return false;
+  if ([408, 409, 425, 429].includes(status) || status >= 500) return true;
+  return /timeout|timed\s*out|超时|fetch failed|network (?:error|request failed)|connection (?:reset|closed|refused)|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|terminated|stream (?:error|reset|closed)/i
+    .test(String(error?.message || ''));
+}
+
 // A resumed stream can replay the end of the existing draft. Two layers:
 // 1) exact suffix match consumes a byte-identical replay (preferred, precise);
 // 2) when exact matching fails, a resumed model may still re-narrate prose
@@ -167,7 +175,7 @@ function createChapterContinuationWriter(draft, onChunk) {
 }
 
 async function recoverChapterStream({ generate, readDraft, checkpoint, signal, onRetry,
-  maxResumes = 2, wait = waitForRetry }) {
+  maxResumes = 2, retryTransientUntilSignal = false, wait = waitForRetry }) {
   for (let attempt = 0; ; attempt++) {
     if (signal?.aborted) {
       const error = new Error('生成已暂停');
@@ -182,10 +190,14 @@ async function recoverChapterStream({ generate, readDraft, checkpoint, signal, o
       // error itself could be retried. No second writer can race a lost lease.
       await checkpoint('writing_interrupted');
       const draft = String(readDraft() || '');
-      if (signal?.aborted || error?.resumable !== true || attempt >= maxResumes
-        || draft.length <= prefix.length || !draft.startsWith(prefix)) throw error;
+      const resumablePrefix = error?.resumable === true
+        && draft.length > prefix.length && draft.startsWith(prefix);
+      const retryableTransport = isRetryableProviderFailure(error);
+      const overBudget = attempt >= maxResumes && !(retryTransientUntilSignal && retryableTransport);
+      if (signal?.aborted || (!resumablePrefix && !retryableTransport) || overBudget
+        || !draft.startsWith(prefix)) throw error;
       onRetry?.({ attempt: attempt + 1, maxResumes, draftLength: draft.length });
-      await wait(1000 * (attempt + 1), signal);
+      await wait(Math.min(30000, 1000 * (2 ** attempt)), signal);
     }
   }
 }

@@ -127,6 +127,9 @@ function startContinue() {
     } else if (event.type === 'completed') {
       continuing.value = false
       uni.showToast({ title: '续写完成', icon: 'success' })
+    } else if (event.type === 'ending_extension_offer') {
+      continuing.value = false
+      uni.showModal({ title: '需要决定是否加章', content: event.message || '是否增加 3 章用于收束？', confirmText: '增加章节', cancelText: '强制结尾', success: (result) => resumeEndingChoice(result.confirm ? 'extend' : 'force_end') })
     } else if (event.type === 'paused') {
       continuing.value = false
       uni.showToast({ title: '已暂停' })
@@ -155,7 +158,7 @@ function startContinue() {
     const end = classifySSEEnd({ status: xhr.status, state: parser.getState() })
     if (end.kind !== 'terminal') {
       continuing.value = false
-      uni.showToast({ title: end.kind === 'http_error' ? `请求失败（${xhr.status}）` : '连接已中断，请到书架刷新状态', icon: 'none' })
+      uni.showToast({ title: end.kind === 'http_error' ? `请求失败（${xhr.status}）` : '实时连接已中断，可能是网络、代理或模型线路波动。任务可能继续，请到书架刷新状态', icon: 'none' })
     }
   }
 
@@ -170,6 +173,28 @@ function startContinue() {
     mode: genMode.value,
     title: title.value || undefined,
   }))
+}
+
+function resumeEndingChoice(decision) {
+  if (!continueNovelId.value) return
+  continuing.value = true
+  const token = getToken()
+  const xhr = new XMLHttpRequest()
+  xhr.open('POST', xhrUrl(`/api/novel/continue/${continueNovelId.value}`))
+  xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+  xhr.setRequestHeader('Content-Type', 'application/json')
+  let lastIdx = 0
+  const parser = createSSEParser({ onEvent(event) {
+    if (event.type === 'content') streamingText.value += String(event.content || '')
+    else if (event.type === 'completed') { continuing.value = false; uni.showToast({ title: '续写完成', icon: 'success' }) }
+    else if (event.type === 'ending_extension_offer') {
+      continuing.value = false
+      uni.showModal({ title: '需要决定是否加章', content: event.message || '是否增加 3 章用于收束？', confirmText: '增加章节', cancelText: '强制结尾', success: (result) => resumeEndingChoice(result.confirm ? 'extend' : 'force_end') })
+    } else if (event.type === 'error' || event.type === 'paused') continuing.value = false
+  } })
+  xhr.onprogress = () => { parser.push(xhr.responseText.substring(lastIdx)); lastIdx = xhr.responseText.length }
+  xhr.onloadend = () => { parser.push(xhr.responseText.substring(lastIdx)); parser.finish() }
+  xhr.send(JSON.stringify({ mode: 'book', endingDecision: decision }))
 }
 
 function goBack() { uni.navigateBack() }

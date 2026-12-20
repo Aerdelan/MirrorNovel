@@ -140,7 +140,7 @@ async function generateBlueprintParts({ context, totalChapters, arcCount, rollin
   request, onUsage, onStatus, onFailure, signal, outputStyle = 'json' }) {
   const tagOptional = requiredTags.length === 0;
   const closingStart = getClosingWindowStart(totalChapters);
-  const planningContext = `${context}\n\n【全书收束安排】第${closingStart}至${totalChapters}章处理终局。将主线结果、人物选择的后果和重要伏笔回收分配到具体章号。所有重要问题须在第${totalChapters}章及以前给出答案，终章落在结果发生后的具体场景。`;
+  const planningContext = `${context}\n\n【全书收束安排】第${closingStart}至${totalChapters}章处理终局。将主线结果、人物选择的后果、关系落点、必备场景和重要伏笔回收分配到具体章号。进入终局窗口前的两章必须提前布置终局所需的行动、线索或关系变化。所有重要问题须在第${totalChapters}章及以前给出答案，终章落在结果发生后的具体场景。不得把第一次揭晓、最终决战和余波全部挤在最后一章。`;
   const aborted = () => {
     if (signal?.aborted) { const error = new Error('aborted'); error.name = 'AbortError'; throw error; }
   };
@@ -297,8 +297,8 @@ lockedFacts必须显式返回字符串数组，只摘取用户大纲已明确的
       unresolvedQuestions: ['未决问题'] };
     const split = allowSplit && anchors.length > 1 ? async () => {
       const middle = Math.ceil(anchors.length / 2);
-      const { phases: first } = await generatePhases(anchors.slice(0, middle), previous, false);
-      const { phases: second } = await generatePhases(anchors.slice(middle), first.at(-1), false, next);
+      const { phases: first } = await generatePhases(anchors.slice(0, middle), previous, true);
+      const { phases: second } = await generatePhases(anchors.slice(middle), first.at(-1), true, next);
       return { phases: [...first, ...second] };
     } : undefined;
     const validatePhase = (phase, anchor) => {
@@ -338,8 +338,8 @@ lockedFacts必须显式返回字符串数组，只摘取用户大纲已明确的
       onStatus?.(`蓝图 2/3：篇章第${start}-${end}章数量不符，保留${count}个已校验篇章，拆分补齐其余篇章...`);
       if (!count) {
         const middle = Math.ceil(anchors.length / 2);
-        const { phases: first } = await generatePhases(anchors.slice(0, middle), previous, allowSplit);
-        const { phases: second } = await generatePhases(anchors.slice(middle), first.at(-1), allowSplit, next);
+        const { phases: first } = await generatePhases(anchors.slice(0, middle), previous, true);
+        const { phases: second } = await generatePhases(anchors.slice(middle), first.at(-1), true, next);
         return { phases: [...first, ...second] };
       }
       const phases = [];
@@ -380,8 +380,8 @@ phases数组必须恰好包含${anchors.length}个篇章，按以下范围逐项
     const relevant = phases.filter(phase => Number(phase.startChapter) <= end && Number(phase.endChapter) >= start);
     const split = allowSplit && start < end ? async () => {
       const middle = Math.floor((start + end) / 2);
-      const { chapters: first } = await generateCards(start, middle, previous, false);
-      const { chapters: second } = await generateCards(middle + 1, end, first, false);
+      const { chapters: first } = await generateCards(start, middle, previous, true);
+      const { chapters: second } = await generateCards(middle + 1, end, first, true);
       return { chapters: [...first, ...second] };
     } : undefined;
     return task(3, `执行卡第${start}-${end}章`, 'chapters',

@@ -90,6 +90,7 @@ const genMode = ref('book')
 const targetWordCount = ref(50000)
 const generating = ref(false)
 const streamingText = ref('')
+const generatedNovelId = ref('')
 
 // 小说类别数据（简化版，后续从API获取）
 const typeData = {
@@ -106,6 +107,26 @@ const typeData = {
   ],
 }
 const currentCats = computed(() => typeData[gender.value] || [])
+
+function resumeEndingChoice(decision) {
+  if (!generatedNovelId.value) return
+  const token = getToken()
+  const xhr = new XMLHttpRequest()
+  xhr.open('POST', xhrUrl(`/api/novel/continue/${generatedNovelId.value}`))
+  xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+  xhr.setRequestHeader('Content-Type', 'application/json')
+  let lastIndex = 0
+  const parser = createSSEParser({ onEvent(event) {
+    if (event.type === 'content') streamingText.value += event.content
+    else if (event.type === 'completed') { generating.value = false; uni.showToast({ title: '生成完成', icon: 'success' }) }
+    else if (event.type === 'ending_extension_offer') {
+      uni.showModal({ title: '需要决定是否加章', content: event.message || '是否增加 3 章用于收束？', confirmText: '增加章节', cancelText: '强制结尾', success: (result) => resumeEndingChoice(result.confirm ? 'extend' : 'force_end') })
+    } else if (event.type === 'error' || event.type === 'paused') generating.value = false
+  } })
+  xhr.onprogress = () => { parser.push(xhr.responseText.substring(lastIndex)); lastIndex = xhr.responseText.length }
+  xhr.onloadend = () => { parser.push(xhr.responseText.substring(lastIndex)); parser.finish() }
+  xhr.send(JSON.stringify({ mode: 'book', endingDecision: decision }))
+}
 
 async function startGen() {
   if (!selectedType.value || generating.value) return
@@ -128,9 +149,13 @@ async function startGen() {
 
   const parser = createSSEParser({ onEvent(event) {
     if (event.type === 'content') streamingText.value += event.content
+    else if (event.type === 'novel_created') generatedNovelId.value = event.novelId || ''
     else if (event.type === 'completed') {
       generating.value = false
       uni.showToast({ title: '生成完成', icon: 'success' })
+    } else if (event.type === 'ending_extension_offer') {
+      generating.value = false
+      uni.showModal({ title: '需要决定是否加章', content: event.message || '是否增加 3 章用于收束？', confirmText: '增加章节', cancelText: '强制结尾', success: (result) => resumeEndingChoice(result.confirm ? 'extend' : 'force_end') })
     } else if (event.type === 'paused' || event.type === 'token_exhausted' || event.type === 'error') {
       generating.value = false
       if (event.type === 'error') uni.showToast({ title: event.message || '生成失败', icon: 'none' })
@@ -147,7 +172,7 @@ async function startGen() {
     const end = classifySSEEnd({ status: xhr.status, state: parser.getState() })
     if (end.kind !== 'terminal') {
       generating.value = false
-      uni.showToast({ title: '连接已中断，任务状态未知，请到书架刷新', icon: 'none' })
+      uni.showToast({ title: '实时连接已中断，可能是网络、代理或模型线路波动。任务可能继续，请到书架刷新状态', icon: 'none' })
     }
   }
   xhr.onerror = () => {}

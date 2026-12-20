@@ -283,6 +283,18 @@ async function startBookContinue(novel) {
  }
  if (status.type === 'token_exhausted') { stopContinueTracking(); novelStore.fetchBookshelf() }
  else if (status.type === 'plan_needs_extension') { stopContinueTracking(); alert(status.message || $t('bookshelf.alertPlanMissing')); novelStore.fetchBookshelf() }
+ else if (status.type === 'ending_extension_offer') {
+  const decision = window.confirm(`${status.message || '原计划末尾仍有内容未收束。是否增加 3 章用于收束？'}\n\n点击“确定”增加章节，点击“取消”按现有章节强制结尾。`) ? 'extend' : 'force_end'
+  novelStore.continueGeneration(novel._id, (chunk, fullText) => { continueWordCount.value = fullText.length }, (next) => {
+   if (next.type === 'completed') { stopContinueTracking(); novelStore.fetchBookshelf() }
+   else if (next.type === 'ending_extension_offer') {
+    const again = window.confirm(`${next.message || '新增章节后仍未完成收束。是否再增加 3 章？'}\n\n点击“确定”继续加章，点击“取消”强制结尾。`) ? 'extend' : 'force_end'
+    novelStore.continueGeneration(novel._id, (chunk, fullText) => { continueWordCount.value = fullText.length }, (finalEvent) => {
+     if (finalEvent.type === 'completed' || finalEvent.type === 'error' || finalEvent.type === 'paused' || finalEvent.type === 'plan_needs_extension') { stopContinueTracking(); novelStore.fetchBookshelf() }
+    }, 'book', again)
+   } else if (next.type === 'error' || next.type === 'paused' || next.type === 'plan_needs_extension') { stopContinueTracking(); novelStore.fetchBookshelf() }
+  }, 'book', decision)
+ }
  else if (status.type === 'disconnected') { continueProgressVisible.value = false; reconcileContinueJob(novel._id) }
  else if (status.type === 'error') {
   stopContinueTracking(); novelStore.fetchBookshelf()
