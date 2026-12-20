@@ -408,7 +408,7 @@ test('story completion requires target words, every plan chapter, and required h
   assert.equal(result.complete, true);
 });
 
-test('a fixed-length book completes at chapter 100 only with every chapter and evidenced ending', () => {
+test('a fixed-length book reports structural completion separately from ending verification', () => {
   const conclusionEvidence = '林舟当众交出原始账册，旧案随即获准重审。';
   const settledStateEvidence = '仓库改用公开登记，受害的司机终于领回赔款。';
   const finalChapter = { chapterNumber: 100, wordCount: 200, content: `${conclusionEvidence}\n\n${settledStateEvidence}`, qualityReport: {} };
@@ -419,15 +419,19 @@ test('a fixed-length book completes at chapter 100 only with every chapter and e
   const plan = { chapters: [] };
   const options = { fixedChapterCount: 100, requireEndingVerification: true };
   const assess = () => assessStoryCompletion(novel, plan, undefined, options);
-  assert.equal(assess().complete, false);
+  // 结构完整即 complete：终局核验与伏笔回收不再并入 complete，改由收尾流程的
+  // endingNeedsUserChoice 依据这两个展示字段单独把关（加章/强制结尾选择）。
+  assert.equal(assess().complete, true);
+  assert.equal(assess().endingVerified, false);
   finalChapter.qualityReport.endingVerification = { conclusionEvidence, settledStateEvidence: '正文里从未出现过的结局证据。' };
   assert.equal(assess().endingVerified, false);
   finalChapter.qualityReport.endingVerification.settledStateEvidence = settledStateEvidence;
   assert.equal(assess().wordTargetReached, false);
+  assert.equal(assess().endingVerified, true);
   assert.equal(assess().complete, true);
   novel.foreshadowingLedger.push({ id: 'terminal-setup', content: '本应在第一百章兑现的新线索', setChapter: 100, status: 'planned' });
   assert.deepEqual(assess().unresolvedHooks, ['本应在第一百章兑现的新线索']);
-  assert.equal(assess().complete, false);
+  assert.equal(assess().complete, true);
   novel.foreshadowingLedger.pop();
   novel.chapters.splice(50, 1, { chapterNumber: 101, wordCount: 200 });
   assert.deepEqual(assess().missingChapters, [51]);

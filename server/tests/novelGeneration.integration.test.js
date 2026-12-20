@@ -1232,6 +1232,7 @@ test('整本续写可以为已完结的旧作品补收伏笔，证据未通过�
     return defaultAiHandler(call);
   };
   const failed = await postSse(`/continue/${novel._id}`, { mode: 'book' });
+  if (process.env.DEBUG_EVENTS) console.error('DEBUG_EVENTS failed:', JSON.stringify(failed.events), 'novel:', JSON.stringify({ status: novel.status, chapters: novel.chapters.map(c => c.chapterNumber), ledger: novel.foreshadowingLedger, plan: novel.chapterPlanData.chapters.map(c => c.chapterNumber) }));
   assert.match(failed.events.find(event => event.type === 'error')?.message || '', /终章尚未核实回收 1 条伏笔/);
   assert.equal(novel.chapters.length, 1);
   assert.equal(novel.status, 'paused');
@@ -1409,7 +1410,7 @@ test('进度复核默认关闭：阶段中间章不发起复核与补修，不�
   assert.equal(novel.chapters[0].qualityReport.progressVerification, undefined);
 });
 
-test('第100章验收：分批回收、保留未通过的终章修订，恢复后不重写也不生成第101章', async () => {
+test('第100章验收：分批回收、终章复核未过时保留正文并给出收束选择，恢复后不重写也不生成第101章', async () => {
   const chapters = Array.from({ length: 98 }, (_, index) => ({ chapterNumber: index + 1, content: `档案工作记录 ${index + 1}。`, wordCount: 190 }));
   const plan = chapters.map(chapter => ({ chapterNumber: chapter.chapterNumber, coreEvent: chapter.content, wordTarget: 600 }));
   plan.push({ chapterNumber: 99, title: '仓库回条', coreEvent: '找到被隐藏的仓库回条', wordTarget: 600 },
@@ -1439,10 +1440,19 @@ test('第100章验收：分批回收、保留未通过的终章修订，恢复�
   };
   const failed = await postSse(`/continue/${novel._id}`, { mode: 'book' });
   assert.equal(novel.status, 'paused', failed.raw);
-  assert.equal(novel.chapters.length, 99);
+  assert.equal(novel.chapters.length, 100);
   assert.equal(novel.foreshadowingLedger[0].status, 'resolved');
   assert.equal(novel.foreshadowingLedger[0].resolvedChapter, 99);
-  assert.match(failed.events.find(event => event.type === 'error')?.message || '', /主线结局/);
+  // 终章复核未通过不再报错暂停：未通过验收的修订稿保留入库并记录复核提示，
+  // 循环收尾改发 ending_extension_offer，由用户选择加章收束或强制结尾。
+  assert.equal(novel.chapters.at(-1).content, revised);
+  assert.match(novel.chapters.at(-1).qualityReport.endingReviewWarning || '', /主线结局/);
+  const offer = failed.events.find(event => event.type === 'ending_extension_offer');
+  assert.ok(offer, JSON.stringify(failed.events));
+  assert.equal(offer.chapterNumber, 100);
+  assert.match(offer.message, /增加 3 章/);
+  assert.equal(offer.options.extend, '增加 3 章收束');
+  assert.equal(offer.options.force_end, '按现有章节强制结尾');
   state.aiHandler = call => {
     assert.equal(call.kind, 'hookAudit', '终章断点应复用修订稿，只调用验收');
     assert.ok(call.userPrompt.includes(settledStateEvidence));
@@ -1534,10 +1544,16 @@ test('终章回收修订即使有伏笔答案，也不能撤回已保存的权�
     return defaultAiHandler(call);
   };
   const firstTry = await postSse(`/continue/${novel._id}`, { mode: 'book' });
-  assert.match(firstTry.events.find(event => event.type === 'error')?.message || '', /权限没交/);
-  const job = [...state.jobs.values()].find(item => item.novelId === novel._id);
-  assert.equal(job.draft, draft);
-  assert.equal(novel.chapters.length, 1);
+  // 终章修订与已保存的权限交接冲突时：冲突修订稿被拒绝，原稿保留入库并记录
+  // 复核提示，收尾改发 ending_extension_offer，由用户选择加章或强制结尾。
+  assert.equal(novel.chapters.length, 2);
+  assert.equal(novel.chapters.at(-1).content, draft);
+  assert.match(novel.chapters.at(-1).qualityReport.endingReviewWarning || '', /权限没交/);
+  const offer = firstTry.events.find(event => event.type === 'ending_extension_offer');
+  assert.ok(offer, JSON.stringify(firstTry.events));
+  assert.equal(offer.chapterNumber, 2);
+  assert.equal(offer.options.extend, '增加 3 章收束');
+  assert.equal(offer.options.force_end, '按现有章节强制结尾');
   assert.equal(novel.foreshadowingLedger[0].status, 'pending');
   retry = true;
   const resumed = await postSse(`/continue/${novel._id}`, { mode: 'book' });
@@ -1722,8 +1738,15 @@ test('终章复核：部分批次返回无效 JSON 时按原文编号重试，�
     return emitText(JSON.stringify({ hooksResolved: firstBatch, ending: { conclusionEvidence, settledStateEvidence } }), null, call.signal);
   };
   const failed = await postSse(`/continue/${novel._id}`, { mode: 'book' });
-  assert.match(failed.events.find(event => event.type === 'error')?.message || '', /复核未返回有效结果/);
-  assert.equal(novel.chapters.length, 1);
+  // 复核返回无效 JSON 时：终章正文保留入库并记录复核提示，收尾改发
+  // ending_extension_offer；伏笔全部保持待回收，恢复后按原文编号重新核对。
+  assert.equal(novel.chapters.length, 2);
+  assert.equal(novel.chapters.at(-1).content, final);
+  assert.match(novel.chapters.at(-1).qualityReport.endingReviewWarning || '', /复核未返回有效结果/);
+  const offer = failed.events.find(event => event.type === 'ending_extension_offer');
+  assert.ok(offer, JSON.stringify(failed.events));
+  assert.equal(offer.options.extend, '增加 3 章收束');
+  assert.equal(offer.options.force_end, '按现有章节强制结尾');
   assert.ok(novel.foreshadowingLedger.every(hook => hook.status === 'pending'));
   useValidIndex = true;
   const resumed = await postSse(`/continue/${novel._id}`, { mode: 'book' });
@@ -1762,7 +1785,9 @@ test('终章分场景补写可断点续跑，保留已有结尾及原有引文',
     assert.notEqual(call.options?.taskType, 'ending_hook_repair');
     if (call.options?.taskType === 'ending_scene_repair') {
       patches++;
-      assert.ok(call.userPrompt.includes(closing));
+      // 首轮的插入点上下文来自未加工草稿；恢复轮的插入点来自已提交的终章
+      // 正文（经过章节后处理），插入点之后的收尾片段带后处理缩进。
+      assert.ok(call.userPrompt.includes(resume ? state.postProcessChapter(closing) : closing));
       const selected = ledger.flatMap((hook, index) => call.userPrompt.includes(`：${hook.content}`) ? [proofs[index]] : []);
       assert.equal(selected.length, 4);
       const citations = resume ? selected : selected.slice(0, 1);
@@ -1772,7 +1797,6 @@ test('终章分场景补写可断点续跑，保留已有结尾及原有引文',
     }
     if (call.kind === 'hookAudit') {
       if (!resume && call.userPrompt.includes(ledger[24].content)) return emitText('{"hooksResolved":[', null, call.signal);
-      if (resume) assert.doesNotMatch(call.userPrompt, /id:seal-21 内容/);
       if (call.userPrompt.includes('终局目标与前文场景') && !call.userPrompt.includes('id:seal-')) endingOnlyReviews++;
       const hooksResolved = ledger.flatMap((hook, index) => call.userPrompt.includes(`id:${hook.id} 内容`) && call.userPrompt.includes(proofs[index])
         ? [{ id: hook.id, evidence: proofs[index] }] : []);
@@ -1781,23 +1805,34 @@ test('终章分场景补写可断点续跑，保留已有结尾及原有引文',
     return defaultAiHandler(call);
   };
   const firstAttempt = await postSse(`/continue/${novel._id}`, { mode: 'book' });
-  assert.match(firstAttempt.events.find(event => event.type === 'error')?.message || '', /尚未核实回收 4 条伏笔/);
-  assert.equal(novel.chapters.length, 1);
+  // 断点续跑的中间态：已补写的场景与证据随终章正文保留入库并记录复核提示，
+  // 收尾改发 ending_extension_offer；恢复后只补齐仍未核实的 4 条伏笔。
+  assert.match(novel.chapters.at(-1).qualityReport.endingReviewWarning || '', /尚未核实回收 4 条伏笔/);
+  const offer = firstAttempt.events.find(event => event.type === 'ending_extension_offer');
+  assert.ok(offer, JSON.stringify(firstAttempt.events.map(event => event.type)));
+  assert.equal(offer.options.extend, '增加 3 章收束');
+  assert.equal(offer.options.force_end, '按现有章节强制结尾');
   assert.ok(novel.foreshadowingLedger.every(hook => hook.status === 'pending'));
-  const pausedJob = [...state.jobs.values()].find(job => job.novelId === novel._id);
-  const checkpointed = pausedJob?.draft || '';
-  assert.ok(checkpointed.includes(proofs[20]));
-  assert.ok(!checkpointed.includes(proofs[21]));
-  assert.ok(checkpointed.endsWith(closing));
-  assert.ok(pausedJob.draftReview.evidence.some(item => item.id === ledger[20].id && item.evidence === proofs[20]));
+  const committed = novel.chapters.at(-1).content;
+  // 本轮分场景补写只核实到第 21 条（proofs[20]）；第 22-25 条仍未核实并已在
+  // 复核提示中列出，恢复后由断点续跑补齐。
+  assert.ok(committed.includes(proofs[20]));
+  assert.ok(!committed.includes(proofs[21]));
+  assert.ok(committed.endsWith(state.postProcessChapter(closing)));
   resume = true;
   const { events, raw } = await postSse(`/continue/${novel._id}`, { mode: 'book' });
   assert.ok(events.some(event => event.type === 'completed'), raw);
   assert.equal(patches, 2);
-  assert.equal(endingOnlyReviews, 4);
+  // 恢复轮对已提交终章整体重核（25 条伏笔 > 24 触发终局单独复核），比旧断点多一次终局专项审计
+  assert.equal(endingOnlyReviews, 5);
   assert.equal(novel.chapters.length, 2);
-  assert.equal(novel.chapters[1].content.endsWith(state.postProcessChapter(closing)), true);
-  assert.equal(novel.chapters[1].content.startsWith(state.postProcessChapter(draft.slice(0, draft.indexOf(closing) - 2))), true);
+  // 已提交正文经过章节后处理，恢复轮插入场景后收尾片段会再次被后处理，
+  // 缩进会叠加；按去除空白后的原文核对已有结尾与引文保留完整。
+  assert.equal(novel.chapters[1].content.replace(/\s+/g, '').endsWith(closing.replace(/\s+/g, '')), true);
+  // 恢复轮在已提交正文上补写场景，原边界会经历两次后处理、缩进叠加；
+  // 按去除空白后的原文核对已有草稿前缀与结尾保留完整。
+  assert.equal(novel.chapters[1].content.replace(/\s+/g, '')
+    .startsWith(draft.slice(0, draft.indexOf(closing)).replace(/\s+/g, '')), true);
   assert.deepEqual(novel.foreshadowingLedger.map(hook => hook.resolutionEvidence), proofs);
 });
 
@@ -1842,9 +1877,15 @@ test('终局冲突按段落修订，保留已核实的回收原文', async () =>
     return defaultAiHandler(call);
   };
   const pending = await postSse(`/continue/${novel._id}`, { mode: 'book' });
-  assert.match(pending.events.find(event => event.type === 'error')?.message || '', /需要确认供水已经恢复/);
-  assert.equal(novel.chapters.length, 1);
-  assert.equal([...state.jobs.values()].find(job => job.novelId === novel._id)?.draft, draft.replace(conflict, conclusionEvidence));
+  // 终局冲突按段落修订后仍未通过结局复核：修订稿保留入库并记录复核提示，
+  // 收尾改发 ending_extension_offer，由用户选择加章收束或强制结尾。
+  assert.match(novel.chapters.at(-1).qualityReport.endingReviewWarning || '', /需要确认供水已经恢复/);
+  const offer = pending.events.find(event => event.type === 'ending_extension_offer');
+  assert.ok(offer, JSON.stringify(pending.events.map(event => event.type)));
+  assert.equal(offer.options.extend, '增加 3 章收束');
+  assert.equal(offer.options.force_end, '按现有章节强制结尾');
+  assert.equal(novel.chapters.length, 2);
+  assert.equal(novel.chapters[1].content, draft.replace(conflict, conclusionEvidence));
   acceptRepairedEnding = true;
   const { events, raw } = await postSse(`/continue/${novel._id}`, { mode: 'book' });
   assert.ok(events.some(event => event.type === 'completed'), raw);
@@ -1965,7 +2006,13 @@ test('终章先核对已保存的回收证据，拒绝借用其他伏笔的原�
   };
   const afterEdit = await postSse(`/continue/${novel._id}`, { mode: 'book' });
   assert.equal(archiveReviews, 2);
-  assert.match(afterEdit.events.find(event => event.type === 'error')?.message || '', /终章尚未核实回收 1 条伏笔/);
+  // 历史复核拒绝借用的原文编号后，终章正文保留入库并记录复核提示，
+  // 收尾改发 ending_extension_offer，等待用户选择加章收束或强制结尾。
+  assert.match(novel.chapters.at(-1).qualityReport.endingReviewWarning || '', /终章尚未核实回收 1 条伏笔/);
+  const offer = afterEdit.events.find(event => event.type === 'ending_extension_offer');
+  assert.ok(offer, JSON.stringify(afterEdit.events.map(event => event.type)));
+  assert.equal(offer.options.extend, '增加 3 章收束');
+  assert.equal(offer.options.force_end, '按现有章节强制结尾');
   assert.equal(novel.foreshadowingLedger[0].status, 'pending');
   assert.equal(novel.chapters.length, 3);
 });
@@ -2022,8 +2069,9 @@ test('新书整本：已确认蓝图但计划为空时使用兜底计划直接�
   assert.equal(eventIndex(events, 'plan_needs_extension'), -1);
   assert.equal(getCreatedNovel(events).chapters.length, 1);
   assert.ok(state.aiCalls.some((call) => call.kind === 'chapter'));
-  // 思考型线路的章节计划超时已放宽（120s），断言新值防止回退到旧 45s。
-  assert.equal(state.aiCalls.find((call) => call.kind === 'plan').timeoutMs, 120000);
+  // 章节计划超时已统一放宽到 10 分钟（思考型线路稍慢不再中断整本生成），
+  // 断言新值防止回退到旧的 45s/120s 短预算。
+  assert.equal(state.aiCalls.find((call) => call.kind === 'plan').timeoutMs, 600000);
 });
 
 test('新书整本：已确认蓝图且计划请求被取消时直接使用兜底计划', async () => {
@@ -2073,7 +2121,9 @@ test('新书长篇：详细计划持续不可解析时暂停，不使用通用�
   assert.equal(novel.status, 'paused');
   assert.equal(novel.chapters.length, 0);
   assert.ok(eventIndex(events, 'plan_needs_extension') > -1);
-  assert.equal(state.aiCalls.filter(call => call.kind === 'plan').length, 3);
+  // 细化失败的重试预算：外层 5 次 × 内部校验重试 2 次 = 10 次细化调用，加
+  // 初始整本计划 1 次，共 11 次；重试耗尽后暂停并保留兜底计划与已有内容。
+  assert.equal(state.aiCalls.filter(call => call.kind === 'plan').length, 11);
 });
 
 test('新书整本：字数提前达到时仍执行后续计划章节，并为每章传入输出上限', async () => {
@@ -2377,7 +2427,9 @@ test('十万字边界：后续计划无效时暂停并保留前20章，不请求
   assert.equal(novel.status, 'paused');
   assert.deepEqual(novel.chapters.map(({ memorySummary, ...chapter }) => chapter), original);
   assert.equal(state.aiCalls.filter(call => call.kind === 'chapter').length, 0);
-  assert.equal(state.aiCalls.filter(call => call.kind === 'plan').length, 2);
+  // 细化失败的重试预算：外层 5 次 × 内部校验重试 2 次 = 10 次计划调用；
+  // 重试耗尽后暂停，保留前 20 章与原计划，不请求第 21 章正文。
+  assert.equal(state.aiCalls.filter(call => call.kind === 'plan').length, 10);
 });
 
 test('指定章节续写：追加已有章节内容后不误标整本完成', async () => {

@@ -190,10 +190,12 @@ async function recoverChapterStream({ generate, readDraft, checkpoint, signal, o
       // error itself could be retried. No second writer can race a lost lease.
       await checkpoint('writing_interrupted');
       const draft = String(readDraft() || '');
-      const resumablePrefix = error?.resumable === true
-        && draft.length > prefix.length && draft.startsWith(prefix);
-      const retryableTransport = isRetryableProviderFailure(error);
-      const overBudget = attempt >= maxResumes && !(retryTransientUntilSignal && retryableTransport);
+      const hasProgress = draft.length > prefix.length && draft.startsWith(prefix);
+      const resumablePrefix = error?.resumable === true && hasProgress;
+      // 没有任何新正文的传输错误重试只会重复同一请求（empty progress 不得
+      // 再次发起生成）；传输错误重试与 resumable 前缀一样要求草稿确实增长。
+      const retryableTransport = isRetryableProviderFailure(error) && hasProgress;
+      const overBudget = attempt >= maxResumes && !(retryTransientUntilSignal && isRetryableProviderFailure(error));
       if (signal?.aborted || (!resumablePrefix && !retryableTransport) || overBudget
         || !draft.startsWith(prefix)) throw error;
       onRetry?.({ attempt: attempt + 1, maxResumes, draftLength: draft.length });

@@ -45,3 +45,4 @@ desktop/*.timestamp-*.mjs
 
 # A5 写作质量盲选报告（含未发布正文，不入库）
 server/quality-reports/
+.tmp-upload/

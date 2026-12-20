@@ -358,10 +358,13 @@ test('分块蓝图：输出不完整时仅拆分当前批次，保留此前成�
   assert.equal(s.failures.length, 2);
 });
 
-test('分块蓝图：拆分后的批次继续截断时仅修复一次，停止后续调用', async () => {
+test('分块蓝图：拆分后的批次继续截断时递归细化到单篇章叶子，叶子重试一次后终止', async () => {
   const s = scenario((call, normal) => call.name.startsWith('篇章') ? '{"phases":' : normal);
-  await assert.rejects(s.run(), { code: 'BLUEPRINT_PART_INVALID' });
-  assert.deepEqual(s.calls.map(call => call.name), ['全书概览', '篇章第1-60章', '篇章第1-30章', '篇章第1-30章']);
+  await assert.rejects(s.run(), error => error.code === 'BLUEPRINT_PART_INVALID'
+    && error.diagnostics.part === '篇章第1-6章' && error.diagnostics.attempt === 2);
+  assert.deepEqual(s.calls.map(call => call.name), [
+    '全书概览', '篇章第1-60章', '篇章第1-30章', '篇章第1-18章', '篇章第1-12章', '篇章第1-6章', '篇章第1-6章',
+  ]);
 });
 
 test('分块蓝图：空执行卡不能通过数组检查，一次修复失败后停止', async () => {

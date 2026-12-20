@@ -2666,6 +2666,8 @@ function endingNeedsUserChoice(novel, planData) {
   const fixedChapterCount = getFixedChapterCount(novel);
   if (!fixedChapterCount || fixedChapterCount >= MAX_BOOK_CHAPTERS || getHighestChapterNumber(novel) < fixedChapterCount) return false;
   const finalChapter = (novel.chapters || []).find(chapter => Number(chapter.chapterNumber) === fixedChapterCount);
+  // 用户已明确选择按现有章节强制结尾后不再重复询问。
+  if (finalChapter?.qualityReport?.endingDecision === 'force_end') return false;
   const completion = assessBookCompletion(novel, planData, novel.targetWordCount);
   const warning = String(finalChapter?.qualityReport?.endingReviewWarning || '');
   const reviewUnavailable = /模型|网络|连接|超时|quota|线路|provider|fetch/i.test(warning);
@@ -3384,18 +3386,10 @@ ${tmpl.dynamicPrompt}
     generationPhase = 'creative_state';
     if (chapterPlan) novel.chapterPlan = chapterPlan;
     let planData = readChapterPlan(novel);
-    if (isBook && !planData.chapters.length) {
-      generationDone = true;
-      novel.status = 'paused';
-      await saveNovelDoc(novel);
-      await settleGenerationRun(generationRun, 'paused', { phase: 'plan_required', lastCommittedChapter: getHighestChapterNumber(novel) });
-      res.write(`data: ${JSON.stringify({ type: 'plan_needs_extension', message: outline.trim()
-        ? '章节计划未能生成，正文尚未开始。已有内容和大纲均已保留，点击继续会重新尝试生成计划。'
-        : '大纲暂不可用，正文尚未开始。已有设定均已保留，请补充或确认大纲后继续。' })}\n\n`);
-      res.end();
-      return;
-    }
-    // 计划为空时在正文开始前暂停。重试会重新生成同一阶段的计划。
+    // 章节计划的 JSON 可能为空、被截断或无法解析。只要用户已经确认了
+    // 故事蓝图（或长篇有明确目标字数），就可以像“继续生成”一样使用保守的
+    // 本地执行计划，避免首次生成在 0 字处直接暂停。完全无法构建计划时，
+    // 由下方“整本生成必须建立在可机读章节计划上”的统一闸门暂停。
     if (targetChapterCount) {
       planData = ensureExecutableChapterPlan(novel, targetWordCount);
       if (planData.chapters.length) {
@@ -3801,7 +3795,11 @@ router.post('/continue/:novelId', auth, async (req, res) => {
     if (novel.status === 'completed') {
       const targetCount = Number(novel.targetWordCount) || 50000;
       const finishingHooks = req.body.mode === 'book' && openStoryHooks(novel.foreshadowingLedger, getHighestChapterNumber(novel) + 1).length;
-      const complete = targetChapterCount ? assessBookCompletion(novel, readChapterPlan(novel), targetCount).complete
+      // 固定章数作品的结构完整不再并入伏笔/结局核验（assessStoryCompletion 新语义）；
+      // 终局仍未收束时必须放行续写，让收尾复核/加章选择有机会完成收束。
+      const storedCompletion = targetChapterCount ? assessBookCompletion(novel, readChapterPlan(novel), targetCount) : null;
+      const complete = targetChapterCount
+        ? storedCompletion.complete && !endingNeedsUserChoice(novel, readChapterPlan(novel))
         : getCompletedWordCount(novel) >= targetCount && !finishingHooks;
       if (complete) {
         return res.status(400).json({ message: '小说已生成完成' });
@@ -3888,7 +3886,10 @@ router.post('/continue/:novelId', auth, async (req, res) => {
 
     // A previous initial-plan failure is resumable. Rebuild the missing plan
     // before creating any local execution cards or requesting chapter prose.
-    if (mode === 'book' && outline.trim() && !storedPlanBeforeResume.chapters.length) {
+    // 已写满锁定章数的旧作除外：它只需终章复核/补回收，计划由
+    // ensureExecutableChapterPlan 按已确认蓝图与已写章节确定性重建，无需模型。
+    if (mode === 'book' && outline.trim() && !storedPlanBeforeResume.chapters.length
+      && !(targetChapterCount && getHighestChapterNumber(novel) >= targetChapterCount)) {
       const planHeartbeat = setInterval(() => {
         if (!res.writableEnded && !res.destroyed) writeSseHeartbeat(res);
       }, 10000);
@@ -3947,6 +3948,27 @@ router.post('/continue/:novelId', auth, async (req, res) => {
     }
     let planData = ensureExecutableChapterPlan(novel, targetWordCount);
     const highestChapter = getHighestChapterNumber(novel);
+    // 已完结旧作仍有未回收伏笔时，为本次明确的续写请求安排唯一一章收束。
+    // 原结局已发布，不得重写；伏笔答案由终章回收审计核实。
+    const completionAtResume = assessBookCompletion(novel, planData, targetWordCount);
+    const pendingAtResume = openStoryHooks(novel.foreshadowingLedger, highestChapter + 1);
+    const needsClosingChapter = !targetChapterCount && mode === 'book' && highestChapter > 0 && completionAtResume.wordTargetReached
+      && !completionAtResume.missingChapters.length && pendingAtResume.length > 0;
+    if (needsClosingChapter) {
+      planData.chapters.push({
+        chapterNumber: highestChapter + 1,
+        title: '终局余波',
+        phase: '收束',
+        chapterRole: '收束',
+        wordTarget: normalizeChapterWordTarget(novel.chapterWordTarget),
+        coreEvent: '承接原结局的直接后果，在具体场景中揭晓尚未回答的伏笔并安顿人物关系',
+        setHooks: [],
+        resolveHooks: pendingAtResume.map(hook => hook.content),
+      });
+      novel.chapterPlanData = planData;
+      novel.chapterPlan = JSON.stringify(planData);
+      novel.markModified('chapterPlanData');
+    }
     if (endingDecision === 'extend' && targetChapterCount && highestChapter >= targetChapterCount) {
       const extension = extendEndingPlan(novel, planData, 3);
       if (extension.added) {
@@ -3964,7 +3986,9 @@ router.post('/continue/:novelId', auth, async (req, res) => {
     novel.status = 'generating';
     await saveNovelDoc(novel);
 
-    if (resumedPlanEnd > previousPlanEnd && previousPlanEnd > 0) {
+    if (needsClosingChapter) {
+      res.write(`data: ${JSON.stringify({ type: 'status', message: `正在安排终章回收 ${pendingAtResume.length} 条尚未解决的伏笔...` })}\n\n`);
+    } else if (resumedPlanEnd > previousPlanEnd && previousPlanEnd > 0) {
       res.write(`data: ${JSON.stringify({
         type: 'status',
         message: `原章节计划已执行到第${previousPlanEnd}章，系统已根据剩余目标字数自动扩展至第${resumedPlanEnd}章并继续生成`,
@@ -4135,11 +4159,36 @@ router.post('/continue/:novelId', auth, async (req, res) => {
         }
 
         let beforeCompletion = assessBookCompletion(novel, planData, targetWordCount);
-        if (targetChapterCount && !beforeCompletion.complete && !beforeCompletion.missingChapters.length && !beforeCompletion.unexpectedChapters.length) {
+        // 结构完整但终局核验未过或伏笔未回收时，先对已提交的终章做一次
+        // 原位复核修复；仍不达标则交给 endingNeedsUserChoice 让用户选择加章或强制结尾。
+        if (targetChapterCount && !beforeCompletion.missingChapters.length && !beforeCompletion.unexpectedChapters.length
+          && (!beforeCompletion.complete || beforeCompletion.unresolvedHooks.length || !beforeCompletion.endingVerified)) {
           await repairCommittedEnding({ req, res, novel, chapterNumber: targetChapterCount, planData, generationRun, systemPrompt });
           beforeCompletion = assessBookCompletion(novel, planData, targetWordCount);
         }
         if (beforeCompletion.complete) {
+          if (endingDecision !== 'force_end' && endingNeedsUserChoice(novel, planData)) {
+            novel.status = 'paused';
+            await saveNovelDoc(novel);
+            generationDone = true;
+            await settleGenerationRun(generationRun, 'paused', { phase: 'ending_choice', lastCommittedChapter: getHighestChapterNumber(novel) });
+            try { res.write(`data: ${JSON.stringify({
+              type: 'ending_extension_offer',
+              novelId: novel._id,
+              chapterNumber: getHighestChapterNumber(novel),
+              message: '原计划末尾仍有主线或伏笔未完成。是否增加 3 章用于收束？选择“否”将按现有章节强制结尾。',
+              options: { extend: '增加 3 章收束', force_end: '按现有章节强制结尾' },
+            })}\n\n`); res.end(); } catch {}
+            return;
+          }
+          if (endingDecision === 'force_end') {
+            const finalChapter = novel.chapters.find(chapter => Number(chapter.chapterNumber) === getHighestChapterNumber(novel));
+            if (finalChapter) {
+              finalChapter.qualityReport = { ...(finalChapter.qualityReport || {}), endingDecision: 'force_end', endingReviewWarning: '用户选择按现有章节强制结尾' };
+              novel.markModified('chapters');
+              await saveNovelDoc(novel);
+            }
+          }
           generationDone = true;
           novel.status = 'completed';
           await saveNovelDoc(novel);
