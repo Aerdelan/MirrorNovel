@@ -28,6 +28,8 @@ MirrorNovel 将小说创作组织为可分步确认、持续编辑的工作流�
 
 ## 下载与入门
 
+想先体验创作流程再决定是否安装或自部署，可以[在浏览器里直接试跑 MirrorNovel](https://socialistic.ai/zh/skill/mirrornovel-6919f5?utm_source=github&utm_medium=readme&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink)（题材设定 → 大纲蓝图 → 逐章生成与审阅，无需安装桌面端或配置后端）。
+
 ### Windows 桌面版
 
 **[前往 GitHub Releases 下载最新版](https://github.com/Aerdelan/MirrorNovel/releases/latest)**，选择对应版本的 `MirrorNovel Setup x.y.z.exe` 安装。当前 Windows 构建面向 64 位系统，可选择安装目录并创建快捷方式。
