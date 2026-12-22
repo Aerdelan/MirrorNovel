@@ -334,7 +334,7 @@
  </div>
 
  <div class="card">
- <ReferenceSelector v-model:reference-ids="selectedReferenceIds" v-model:structure-pattern="structurePattern" v-model:use-examples="referenceExamplesEnabled" show-examples-option :disabled="lightNovelBusy" @persona-created="useReferencePersona" />
+ <ReferenceSelector v-model:reference-ids="selectedReferenceIds" v-model:structure-pattern="structurePattern" v-model:use-examples="referenceExamplesEnabled" show-examples-option novel-type="lightnovel" :disabled="lightNovelBusy" @persona-created="useReferencePersona" />
  <div class="section-title">② {{ $t('generate.lnStepChar') }}</div>
  <input v-model="lnCharName" class="input" :disabled="lightNovelBusy" :placeholder="$t('generate.lnPlaceholderName')" maxlength="20" />
  <div class="ln-trait-section" style="margin-top:10px;">

@@ -300,13 +300,13 @@ ${genreStyleContract}
 ${styleProfile ? `${styleProfile}\n\n` : ''}${tagContractBlock}${deslop.systemDeslopPrompt}`;
   }
 
-  // 轻小说使用日式ACGN专属提示
+  // 轻小说专属提示：日系翻译腔与国产轻文共用契约，取向由参考资料的 flavor 决定
   if ((novelTypeId && novelTypeId.startsWith('lightnovel_')) || type.contract === 'acgn') {
     const typeMeta = renderTypeMetaBlock(type);
     return `你是一位成熟的轻小说作者。你会从题材、人物关系和既有文本中提炼稳定的作者声线，并在全篇保持一致。
 
 ${styleProfile ? `${styleProfile}\n\n` : ''}${toneContractBlock}${tagContractBlock}${typeMeta}
-题材体系：日式ACGN风格
+题材体系：轻小说（ACGN），日系翻译腔与国产轻文都支持，取向以参考资料声明或用户设定为准
 
 核心写作要求：
 1. 【角色为核心】角色的辨识度来自成长背景、当前目标、性格弱点和彼此关系，不靠重复口头禅或标签化萌属性
@@ -322,7 +322,7 @@ ${deslop.systemDeslopPrompt}
 
 ${genreStyleContract}
 
-请直接开始创作，角色名称使用日本风格的名字，适当加入日式称呼。`;
+请直接开始创作。角色命名与称呼体系：参考资料声明了轻小说取向时按其执行；未声明时，日系轻小说用日本风格的名字与日式称呼，国产轻文用中文名与中式称呼，不要混用两套体系。`;
   }
 
   // 国产小说 — 根据 gender 区分写作指导

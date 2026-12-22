@@ -4,7 +4,7 @@ const { randomUUID } = require('crypto');
 const auth = require('../middleware/auth');
 const ReferenceNovel = require('../models/ReferenceNovel');
 const { streamGenerate, resolveApiConfig } = require('../services/aiService');
-const { extractStyleProfile, parseStyleOutput } = require('../services/referenceDistillation');
+const { extractStyleProfile } = require('../services/referenceDistillation');
 const { resumeGenerationJob, heartbeatGenerationJob, finalizeGenerationJob, getActiveJob } = require('../services/generationJob');
 const { redactError } = require('../services/generationError');
 const router = express.Router();
@@ -26,16 +26,15 @@ async function startDistillation(doc, modelConfig) {
   }, 15000);
   void (async () => {
     try {
-      const raw = await extractStyleProfile(doc.content, doc.mainCategory, doc.subCategory, doc.novelType, resolveApiConfig(modelConfig, 'reasoning'), async (index, count) => {
+      const { profile, coverage } = await extractStyleProfile(doc.content, doc.mainCategory, doc.subCategory, doc.novelType, resolveApiConfig(modelConfig, 'reasoning'), async (index, count, stats) => {
         if (leaseError) throw leaseError;
         await heartbeatGenerationJob(scope);
-        await ReferenceNovel.updateOne({ _id: doc._id, status: 'processing' }, { $set: { progress: `正在分析 ${index + 1}/${count} 段` } });
+        const coverageNote = stats?.truncated ? `（全文 ${stats.totalChars} 字，采样 ${stats.blocks}/${stats.totalBlocks} 块）` : '';
+        await ReferenceNovel.updateOne({ _id: doc._id, status: 'processing' }, { $set: { progress: `正在分析 ${Math.min(index + 1, count)}/${count} 段${coverageNote}` } });
       }, controller.signal);
       if (leaseError) throw leaseError;
-      const profile = parseStyleOutput(raw);
-      if (!profile.styleProfile.trim()) throw new Error('模型未返回可用风格档案，请重试蒸馏');
       await heartbeatGenerationJob(scope);
-      await ReferenceNovel.updateOne({ _id: doc._id }, { $set: { ...profile, status: 'ready', aiProcessed: true, progress: '蒸馏完成', error: '' } });
+      await ReferenceNovel.updateOne({ _id: doc._id }, { $set: { ...profile, distillCoverage: coverage, status: 'ready', aiProcessed: true, progress: '蒸馏完成', error: '' } });
       await finalizeGenerationJob({ ...scope, status: 'completed', phase: 'completed' });
     } catch (error) {
       const message = redactError(error.message || '风格蒸馏失败');

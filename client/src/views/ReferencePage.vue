@@ -37,6 +37,12 @@
     <button class="btn btn-danger btn-sm" :disabled="busy || reference.status === 'processing'" @click="remove(reference)">{{ $t('common.delete') }}</button>
    </div>
    <template v-if="detail?._id === reference._id"><pre>{{ detail.styleProfile }}</pre><h4>{{ $t('reference.characteristics') }}</h4><pre>{{ detail.writingCharacteristics }}</pre><h4>{{ $t('reference.structure') }}</h4><pre>{{ detail.chapterStructure }}</pre><p>{{ detail.vocabularyBank?.join('、') }}</p>
+    <template v-if="lnRows(detail).length">
+     <h4>{{ $t('reference.lnStyle') }}</h4>
+     <p>{{ $t('reference.flavor') }}：{{ flavorLabel(detail) }}</p>
+     <ul class="ln-dims"><li v-for="row in lnRows(detail)" :key="row.label"><strong>{{ row.label }}</strong>：{{ row.value }}</li></ul>
+    </template>
+    <p v-if="detail.distillCoverage?.totalChars" class="excerpt-empty">{{ $t('reference.coverage', { total: detail.distillCoverage.totalChars, totalBlocks: detail.distillCoverage.totalBlocks, blocks: detail.distillCoverage.blocks }) }}</p>
     <h4>{{ $t('reference.excerpts') }}</h4>
     <p v-if="!(detail.keyExcerpts || []).length" class="excerpt-empty">{{ $t('reference.excerptsEmpty') }}</p>
     <div v-for="(excerpt, index) in detail.keyExcerpts || []" :key="index" class="excerpt-row">
@@ -69,6 +75,10 @@ const references = ref([]), detail = ref(null), busy = ref(false), message = ref
 const excerptDialogOpen = ref(false), excerptPreset = ref(null)
 let active = true, timer = null
 const errorMessage = error => error.response?.data?.message || $t('reference.failed')
+const LN_DIMS = [['narrator', 'lnNarrator'], ['monologue', 'lnMonologue'], ['dialogueRatio', 'lnDialogueRatio'], ['paragraphRhythm', 'lnParagraphRhythm'], ['addressSystem', 'lnAddressSystem'], ['onomatopoeia', 'lnOnomatopoeia'], ['chapterTitlePattern', 'lnChapterTitlePattern'], ['volumeArc', 'lnVolumeArc'], ['comedyRhythm', 'lnComedyRhythm'], ['emotionExpression', 'lnEmotionExpression']]
+const FLAVOR_KEYS = { jp_translation: 'reference.flavorJp', cn_light: 'reference.flavorCn', mixed: 'reference.flavorMixed' }
+function flavorLabel(reference) { const key = FLAVOR_KEYS[reference?.lightNovel?.flavor]; return key ? $t(key) : $t('reference.flavorUnknown') }
+function lnRows(reference) { const ln = reference?.lightNovel; if (!ln) return []; return LN_DIMS.map(([field, key]) => ({ label: $t(`reference.${key}`), value: String(ln[field] || '').trim() })).filter(row => row.value) }
 async function loadList() {
  clearTimeout(timer)
  try {
@@ -129,4 +139,6 @@ pre { white-space:pre-wrap; line-height:1.8; margin:12px 0; }
 .excerpt-row { display:flex; gap:10px; align-items:flex-start; margin:8px 0; }
 .excerpt-row .excerpt-text { flex:1; min-width:0; margin:0; font-size:13px; }
 .excerpt-empty { color:var(--text-secondary); font-size:13px; }
+.ln-dims { margin:8px 0; padding-left:20px; line-height:1.9; font-size:13px; }
+.ln-dims strong { color:var(--text-secondary); font-weight:600; }
 </style>

@@ -4786,7 +4786,10 @@ router.post('/export', auth, async (req, res) => {
 // 导出小说（GET，用于手机浏览器直接导航下载）
 router.get('/export', async (req, res) => {
   try {
-    const token = req.query.token;
+    // 书架/桌面端用 Authorization 头调 GET（fetch 不便带 query token），
+    // 只认 query.token 会把已登录用户判成"未登录"。两种凭证都接受。
+    const header = String(req.headers.authorization || '');
+    const token = req.query.token || (header.startsWith('Bearer ') ? header.slice(7).trim() : '');
     if (!token) return res.status(401).json({ message: '未登录' });
     const decoded = require('jsonwebtoken').verify(token, process.env.JWT_SECRET);
     req.user = await require('../models/User').findById(decoded.userId).select('-password');

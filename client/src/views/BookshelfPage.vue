@@ -410,20 +410,19 @@ async function downloadZip(novelIds, filename) {
  if (exporting.value) return
  exporting.value = true
  try {
-  const token = localStorage.getItem('token')
-  const response = await fetch(`/api/novel/export?ids=${encodeURIComponent(novelIds.join(','))}`, {
-   headers: token ? { Authorization: `Bearer ${token}` } : {},
-  })
-  if (!response.ok) {
-   const payload = await response.json().catch(() => ({}))
-   throw new Error(payload.message || `HTTP ${response.status}`)
-  }
-  await saveBlob(await response.blob(), filename, [{ name: 'ZIP 压缩包', extensions: ['zip'] }])
+  // POST 走 auth 中间件：GET /export 只认 query token，带头部调 GET 会被判"未登录"
+  const response = await api.post('/novel/export', { novelIds }, { responseType: 'blob', timeout: 0 })
+  await saveBlob(response.data, filename, [{ name: 'ZIP 压缩包', extensions: ['zip'] }])
  } catch (error) {
-  alert(error.message || $t('error.unknown'))
- } finally {
+  let message = error.message
+  if (error.response?.data instanceof Blob) {
+   try { message = JSON.parse(await error.response.data.text()).message || message } catch { /* 非 JSON 错误体 */ }
+  } else if (error.response?.data?.message) message = error.response.data.message
   exporting.value = false
+  alert(message || $t('error.unknown'))
+  return
  }
+ exporting.value = false
 }
 
 function exportSingle(novel) { downloadZip([novel._id], `${(novel.title || $t('bookshelf.defaultTitle')).replace(/[<>:"/\\|?*]/g, '_').substring(0, 30)}.zip`) }

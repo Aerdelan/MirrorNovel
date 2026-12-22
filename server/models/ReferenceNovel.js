@@ -17,6 +17,29 @@ const referenceNovelSchema = new mongoose.Schema({
   vocabularyBank: [String],                             // 特色词汇
   chapterStructure: { type: String, default: '' },     // 章节结构描述
 
+  // 轻小说文体维度：可执行的写法特征，与生成端轻小说契约同源（不含角色萌属性标签）
+  lightNovel: {
+    flavor: { type: String, enum: ['', 'jp_translation', 'cn_light', 'mixed'], default: '' },
+    narrator: { type: String, default: '' },            // 人称与视点
+    monologue: { type: String, default: '' },           // 内心独白与吐槽
+    dialogueRatio: { type: String, default: '' },       // 对话与叙述比例
+    paragraphRhythm: { type: String, default: '' },     // 段落与换行节奏
+    addressSystem: { type: String, default: '' },       // 称呼体系
+    onomatopoeia: { type: String, default: '' },        // 拟声拟态
+    chapterTitlePattern: { type: String, default: '' }, // 章标题体例
+    volumeArc: { type: String, default: '' },           // 卷弧线
+    comedyRhythm: { type: String, default: '' },        // 吐槽与装傻节奏
+    emotionExpression: { type: String, default: '' },   // 情绪外化方式
+  },
+  parseMode: { type: String, enum: ['json', 'text'], default: 'json' },
+  distillCoverage: {
+    totalChars: { type: Number, default: 0 },
+    analyzedChars: { type: Number, default: 0 },
+    blocks: { type: Number, default: 0 },
+    totalBlocks: { type: Number, default: 0 },
+    truncated: { type: Boolean, default: false },
+  },
+
   // 原始文件信息
   originalFileName: { type: String, default: '' },
   originalLength: { type: Number, default: 0 },        // 原始文件字数
